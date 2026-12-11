@@ -3,7 +3,7 @@
 #
 # Data:  data/live.rds     current season, rebuilt by ../refresh_live.R. The published site downloads newer
 #                          copies from the live-data branch on GitHub, which ../publish_live.R updates.
-#        data/history.rds  completed seasons, built once by ../build_history.R
+#        data/history.rds  completed seasons, built once by ../build_history.R. ../refresh_live.R adds each new one.
 # Text:  about.md          the About page
 # Rules: R/scoring.R       point values (Shiny loads this file automatically)
 
@@ -12,7 +12,12 @@ library(bslib)
 
 refresh_minutes <- 30   # while the app is open, look for new games this often
 
-history <- readRDS("data/history.rds")
+# Completed seasons: the copy that came with the downloaded scores, unless this app's own was built later
+get_history <- function(live) {
+  own <- readRDS("data/history.rds"); sent <- live$history
+  built <- function(h) if (is.null(h$built)) 0 else as.numeric(h$built)
+  if (!is.null(sent) && built(sent) >= built(own)) sent else own
+}
 
 # ---- Live data ---------------------------------------------------------------------------------
 
@@ -113,6 +118,7 @@ month_table <- function(season) {
 }
 
 all_time <- function(live) {
+  history <- get_history(live)
   done <- live$season %in% history$seasons
   new <- if (done) live$games[0] else live$games
   new_quarters <- if (done) live$quarters[0] else live$quarters

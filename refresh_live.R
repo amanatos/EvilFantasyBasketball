@@ -14,16 +14,55 @@ is_finished <- function(p) {
     any(p$action_type == "period" & p$sub_type == "end" & as.integer(p$period) == last)
 }
 
+fetch_games <- function(season) {
+  source("fetch_hoopr_season.R")
+  # fetch_hoopr_season() never re-downloads a cached game, so one saved while still being played
+  # would stay half-finished. Drop those so they are fetched again.
+  cached <- list.files(file.path("data/hoopr_cache", season), "\\.rds$", full.names = TRUE)
+  finished <- vapply(cached, function(f) is_finished(readRDS(f)), logical(1))
+  unlink(cached[!finished])
+  fetch_hoopr_season(season)
+  source("fetch_quarters.R")
+}
+
+# Add one finished season to the summary build_history.R makes, without re-scoring all the others
+add_season <- function(history, season, games, quarters) {
+  stopifnot(!season %in% history$seasons)
+  top <- function(old, new) rbind(old, new, fill = TRUE)[order(-fpts)][1:100]
+  season_tot <- total_by_player(games, "season_year")
+  records <- function(old, new, stats) record_holders(unique(rbind(rbindlist(old), new, fill = TRUE)), stats)
+  career <- rbind(history$career, total_by_player(games))[order(last_season),
+    c(list(player_name = player_name[.N], team = paste(unique(unlist(strsplit(team, "/"))), collapse = "/"),
+           first_season = first_season[1], last_season = last_season[.N], gp = sum(gp), fpts = sum(fpts)),
+      lapply(.SD, sum)), by = player_id, .SDcols = names(scoring)]
+  list(top_games = top(history$top_games, games),
+       season_tot = top(history$season_tot, season_tot),
+       top_quarters = top(history$top_quarters, quarters),
+       fourth_tot = top(history$fourth_tot, total_by_player(quarters[period == 4], "season_year")),
+       game_records = records(history$game_records, games, game_record_stats),
+       season_records = records(history$season_records, season_tot, season_record_stats),
+       career = career, seasons = c(history$seasons, season), built = Sys.time())
+}
+
+# When a new season starts, put the one that just ended into app/data/history.rds. Its games are fetched
+# one last time first, in case this wasn't run on the final days or the league corrected a stat.
+finish_season <- function(season) {
+  history <- readRDS("app/data/history.rds")
+  if (season %in% history$seasons) return(invisible())
+  message("Adding ", season, " to the history")
+  fetch_games(season)
+  fetch_quarters(season)
+  pbp <- pbp_stats(season)
+  games <- score_season(season, read_box(sprintf("data/box/player_boxscores_%s.csv", season)), pbp)
+  missing <- setdiff(games$game_id, sub("\\.rds$", "", list.files(file.path("data/hoopr_cache", season))))
+  if (length(missing)) stop("no play-by-play for ", length(missing), " games of ", season, "; will try again next time")
+  saveRDS(add_season(history, season, games, score_quarters(season, games, pbp)), "app/data/history.rds.tmp")
+  file.rename("app/data/history.rds.tmp", "app/data/history.rds")
+}
+
 refresh_live <- function(season = current_season(), fetch = TRUE) {
   if (fetch) {
-    source("fetch_hoopr_season.R")
-    # fetch_hoopr_season() never re-downloads a cached game, so one saved while still being played
-    # would stay half-finished. Drop those so they are fetched again.
-    cached <- list.files(file.path("data/hoopr_cache", season), "\\.rds$", full.names = TRUE)
-    finished <- vapply(cached, function(f) is_finished(readRDS(f)), logical(1))
-    unlink(cached[!finished])
-    fetch_hoopr_season(season)
-    source("fetch_quarters.R")
+    fetch_games(season)
     tryCatch(fetch_quarters(season), error = function(e) message("Quarters not updated: ", conditionMessage(e)))
   }
   pbp <- pbp_stats(season)
@@ -47,6 +86,7 @@ refresh_live <- function(season = current_season(), fetch = TRUE) {
     old <- readRDS("app/data/live.rds")
     if (old$season == season && nrow(games) < nrow(old$games))
       stop("only ", nrow(games), " player-games, but live.rds already has ", nrow(old$games))
+    if (fetch && old$season < season) finish_season(old$season)   # if this fails, the old file stays up
   }
 
   dir.create("app/data", recursive = TRUE, showWarnings = FALSE)

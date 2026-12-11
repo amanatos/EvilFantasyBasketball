@@ -1,5 +1,6 @@
 # Score every completed season once and save the small summary the app needs (app/data/history.rds).
-# Run once, then again only when a season ends or a point value changes. Takes several minutes.
+# Run once, then again only when a point value changes. Takes a few minutes. When a new season starts,
+# refresh_live.R adds the finished one by itself.
 # Usage: Rscript build_history.R     (from the project folder; needs the data/pbp files the Rmd creates
 #        and the data/quarters files: run fetch_quarters.R first)
 
@@ -31,7 +32,8 @@ saveRDS(list(top_games = games[order(-fpts)][1:100],
              game_records = record_holders(games, game_record_stats),
              season_records = record_holders(season_tot, season_record_stats),
              career = total_by_player(games),
-             seasons = seasons),
+             seasons = seasons,
+             built = Sys.time()),
         "app/data/history.rds")
 message(sprintf("app/data/history.rds: %d player-games, %s to %s",
                 nrow(games), min(seasons), max(seasons)))

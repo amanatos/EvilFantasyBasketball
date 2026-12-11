@@ -1,7 +1,8 @@
-# Update the scores on the published site: fetch and score new games, then put app/data/live.rds on the
-# repo's live-data branch. The site downloads it from there, so nothing has to be republished.
+# Update the published site: fetch and score new games, then put the scores and the all-time records in one
+# file on the repo's live-data branch. The site downloads it from there, so nothing has to be republished.
 # The branch only ever holds the latest file. Your own files, commits and branch aren't touched.
-# GitHub runs this on a schedule (.github/workflows/update-scores.yml). It can also be run by hand.
+# update_site.cmd runs this on a schedule. It can also be run by hand. It has to run on a home computer,
+# because the NBA stats site doesn't answer GitHub's servers.
 # Usage: Rscript publish_live.R              fetch, score, publish
 #        Rscript publish_live.R --no-fetch   only publish the live.rds that is already here
 
@@ -31,7 +32,11 @@ if (!"--no-fetch" %in% commandArgs(trailingOnly = TRUE)) {
 
 # Build a one-file commit in a temporary index, so whatever you have staged stays as it is
 Sys.setenv(GIT_INDEX_FILE = tempfile("index"))
-blob <- git("hash-object", "-w", "--no-filters", "app/data/live.rds")
+file <- tempfile(fileext = ".rds")
+saveRDS(c(readRDS("app/data/live.rds"), list(history = readRDS("app/data/history.rds"))), file)
+blob <- git("hash-object", "-w", "--no-filters", shQuote(normalizePath(file, "/")))
+published <- tryCatch(git("rev-parse", "--verify", "--quiet", "origin/live-data:live.rds"), error = function(e) "")
+if (identical(blob[1], published[1])) { message("Nothing new to publish"); quit(status = 0) }
 git("update-index", "--add", "--cacheinfo", paste0("100644,", blob, ",live.rds"))
 tree <- git("write-tree")
 commit <- git("commit-tree", tree, "-m", shQuote("Update scores"))
