@@ -32,10 +32,11 @@ fetch_rscript <- function(root) {
 }
 
 # Start refresh_live.R in the background if it hasn't been tried in the last `refresh_minutes`.
-# Does nothing when only the app folder is deployed; then live.rds has to be updated from outside.
+# Only runs on the computer that has the raw data. A hosted copy doesn't, so there it does nothing and
+# live.rds is updated by pushing a new one to GitHub.
 maybe_refresh <- function() {
   root <- normalizePath("..")
-  if (!file.exists(file.path(root, "refresh_live.R"))) return(invisible())
+  if (!dir.exists(file.path(root, "data", "pbp"))) return(invisible())
   log <- file.path(normalizePath("data"), "refresh.log")
   if (file.exists(log) && difftime(Sys.time(), file.mtime(log), units = "mins") < refresh_minutes)
     return(invisible())
