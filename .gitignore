@@ -1,0 +1,9 @@
+/data/
+/play_by_play.csv
+/player_boxscores.csv
+/app/data/refresh.log
+.Rproj.user/
+.Rhistory
+.RData
+.Renviron
+.claude/

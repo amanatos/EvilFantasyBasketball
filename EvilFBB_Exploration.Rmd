@@ -1,0 +1,356 @@
+---
+title: "Evil Fantasy Basketball Exploration"
+author: "Andy Manatos"
+date: "2026-12-09"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(data.table)
+```
+
+## The data
+
+Two Kaggle files sit in the project folder:
+
+* **`player_boxscores.csv`** (~770 MB, ~790k rows): one row per player per game, 1996-97 through 2025-26,
+  regular season + play-in + playoffs. Besides the basic box score (`pts`, `reb`, `ast`, `stl`, `blk`,
+  `tov`, `pf`, `fgm/fga`, `fg3m/fg3a`, `ftm/fta`, `plus_minus`, `wl`, `min`) it carries the less common
+  counts we need: **`blka`** (times blocked) and **`pfd`** (personal fouls drawn), plus advanced stats
+  (ratings, usage, PIE, pace), shot-mix percentages and per-stat league ranks.
+* **`play_by_play.csv`** (~3.2 GB, ~21M rows): every event of every game over the same span: shots
+  (with distance / x-y location), rebounds, fouls by type, turnovers, subs, timeouts, ejections, the
+  game clock and running score. This is where the stats the box score lacks come from: **ejections,
+  flagrant fouls, technical fouls and game-winning buzzer beaters**.
+* **Seasons after 2025-26** come from the NBA stats API via `hoopR` (`fetch_hoopr_season.R`), which
+  uses the same endpoints as the Kaggle files and saves them in the same layout to `data/box/` and
+  `data/pbp/`. Re-run `Rscript fetch_hoopr_season.R 2026-27` to pick up new games.
+
+Game type is encoded in the `game_id`: `002…` regular season, `004…` playoffs, `005…` play-in,
+`006…` NBA Cup final. Characters 4-5 are the season start year (`0022500001` = 2025-26 regular season).
+
+## Scoring settings
+
+```{r scoring}
+scoring <- c(
+  ast  = -0.5,  # Assists
+  blka =  7.5,  # Times Blocked
+  blk  = -0.5,  # Blocks
+  ej   = 15,    # Ejections
+  flag = 10,    # Flagrant Fouls
+  ftm  = -0.5,  # Free Throws Made
+  ftmi =  1,    # Free Throws Missed
+  gwbb = -15,   # Game Winning Buzzer Beaters
+  loss =  1,    # Losses
+  pf   =  3,    # Personal Fouls
+  pfd  =  3,    # Personal Fouls Drawn
+  plus_minus = -0.5,
+  pts  = -1,    # Points
+  reb  = -0.5,  # Rebounds
+  stl  = -0.5,  # Steals
+  tech = 10,    # Technical Fouls
+  fg3m = -0.5,  # Three Pointers Made
+  tov  =  5,    # Turnovers
+  fg3mi = 1     # Three Pointers Missed
+)
+```
+
+## Load the box scores
+
+```{r box}
+box_all <- fread("player_boxscores.csv",
+                 select = c("season_year", "player_id", "player_name", "team_abbreviation",
+                            "game_id", "game_date", "matchup", "wl", "min", "pts", "reb", "ast",
+                            "stl", "blk", "blka", "tov", "pf", "pfd", "ftm", "fta", "fg3m",
+                            "fg3a", "plus_minus"))
+# Seasons newer than the Kaggle files, pulled with fetch_hoopr_season.R (same layout)
+extra <- list.files("data/box", pattern = "^player_boxscores_.*\\.csv$", full.names = TRUE)
+box_all <- rbindlist(lapply(c(list(box_all), lapply(extra, fread, select = names(box_all))),
+                            function(d) d[, game_date := as.Date(game_date)]), use.names = TRUE)
+# game_id was read as a number, which dropped the leading "00"
+box_all[, game_id := sprintf("%010d", game_id)]
+```
+
+## Play-by-play: one-time cleanup
+
+The play-by-play CSV has unquoted commas inside some descriptions (e.g.
+`Double Technical - Castle, McDaniels`), which breaks `fread`. This chunk streams the file once, quotes
+the description field, and writes one clean file per season to `data/pbp/`. It is skipped once those
+files exist (takes ~10 minutes the first time), so later work on any season reads in seconds.
+
+```{r pbp-clean}
+split_pbp <- function(src = "play_by_play.csv", out_dir = "data/pbp", chunk = 1e6) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  con <- file(src, "r", encoding = "UTF-8"); on.exit(close(con))
+  header <- readLines(con, n = 1)
+  started <- character()
+  fix <- "^((?:[^,]*,){21})(.*)((?:,[^,]*){4})$"  # 21 fields | description | 4 fields
+  repeat {
+    x <- readLines(con, n = chunk)
+    if (!length(x)) break
+    bad <- lengths(regmatches(x, gregexpr(",", x, fixed = TRUE))) > 25
+    x[bad] <- sub(fix, '\\1"\\2"\\3', x[bad], perl = TRUE)
+    yy <- as.integer(substr(x, 4, 5))
+    season <- ifelse(yy >= 90, 1900L + yy, 2000L + yy)
+    for (s in unique(season)) {
+      f <- file.path(out_dir, sprintf("pbp_%d-%02d.csv", s, (s + 1) %% 100))
+      if (!f %in% started) { writeLines(header, f, useBytes = TRUE); started <- c(started, f) }
+      cat(x[season == s], file = f, sep = "\n", append = TRUE)
+    }
+  }
+}
+if (!file.exists("data/pbp/pbp_1996-97.csv")) split_pbp()
+```
+
+## Scoring a season
+
+`score_season()` takes a season label (e.g. `"2025-26"`) and returns every regular-season player-game
+with fantasy points. Stats from the play-by-play:
+
+* **Ejections**: any `action_type == "Ejection"` (second technical, flagrant 2, other).
+* **Flagrant fouls**: Flagrant Type 1 and Type 2.
+* **Technical fouls**: player technicals (`Technical`, `Hanging`, `Taunting`, `Non-Unsportsmanlike`,
+  and **both** players in a `Double Technical`; the second player only appears by last name in the
+  description). Team technicals (delay of game, excess timeout, too many players) are excluded.
+* **Game-winning buzzer beater**: a made field goal with 0.0 on the clock in the game's last period that
+  takes the shooter's team from tied/trailing to winning.
+
+Everything is matched back to the box score by `game_id` + `player_id`, which also drops coaches.
+DNPs (`min == 0`) are excluded so they don't pick up Loss points.
+
+```{r score-fn}
+tech_types <- c("Technical", "Hanging Technical", "Taunting Technical",
+                "Non-Unsportsmanlike Technical", "Double Technical")
+
+pbp_stats <- function(season_label) {
+  pbp <- fread(sprintf("data/pbp/pbp_%s.csv", season_label),
+               colClasses = c(game_id = "character"), encoding = "UTF-8")
+  pbp <- pbp[substr(game_id, 3, 3) == "2"]
+  fouls <- pbp[action_type == "Foul"]
+
+  ej   <- pbp[action_type == "Ejection", .(ej = .N), by = .(game_id, player_id = person_id)]
+  flag <- fouls[subtype %like% "^Flagrant Type", .(flag = .N), by = .(game_id, player_id = person_id)]
+
+  tech <- fouls[subtype %in% tech_types, .(game_id, player_id = person_id)]
+  # Second player of each double technical: "Double Technical - Castle, McDaniels (T.Ford)"
+  dbl <- fouls[subtype == "Double Technical", .(game_id, team_tri_code,
+               name2 = trimws(sub("^.*?,\\s*(.*?)\\s*\\(.*$", "\\1", description)))]
+  roster <- unique(pbp[person_id > 0 & player_name != "",
+                       .(game_id, team_tri_code, player_id = person_id, name2 = player_name)])
+  dbl2 <- roster[dbl, on = .(game_id, name2), allow.cartesian = TRUE, nomatch = 0][
+    team_tri_code != i.team_tri_code]
+  tech <- rbind(tech, dbl2[, .(game_id, player_id)])[, .(tech = .N), by = .(game_id, player_id)]
+
+  pbp[, secs := as.numeric(sub("^PT(\\d+)M.*", "\\1", clock)) * 60 +
+                as.numeric(sub("^PT\\d+M([0-9.]+)S$", "\\1", clock))]
+  pbp[, last_period := max(period), by = game_id]
+  gw <- pbp[shot_result == "Made" & is_field_goal == 1 & period == last_period & secs == 0]
+  gw[, margin_after := fifelse(location == "h", score_home - score_away, score_away - score_home)]
+  gwbb <- gw[margin_after > 0 & margin_after - shot_value <= 0,
+             .(gwbb = .N), by = .(game_id, player_id = person_id)]
+
+  # Free-throw trips = fouls drawn where we know who was fouled (the shooter).
+  # One trip = the "1 of N" free throw (incl. flagrant / clear path). Technical FTs are excluded.
+  # Old seasons label clear-path FTs just "Free Throw Clear Path" (no "1 of 2"): count the first of each pair.
+  ft <- pbp[action_type == "Free Throw" & subtype != "Free Throw Technical"][order(game_id, action_number)]
+  ft[, prev_sub := shift(subtype), by = .(game_id, person_id)]
+  ft_trips <- ft[subtype %like% " 1 of \\d$" |
+                   (subtype == "Free Throw Clear Path" & !(prev_sub %in% "Free Throw Clear Path")),
+                 .(pfd_ft = .N), by = .(game_id, player_id = person_id)]
+
+  Reduce(function(a, b) merge(a, b, all = TRUE, by = c("game_id", "player_id")),
+         list(ej, flag, tech, gwbb, ft_trips))
+}
+
+pfd_tracked_from <- "2005-06"
+
+score_season <- function(season_label) {
+  box <- box_all[season_year == season_label & substr(game_id, 3, 3) == "2" & min > 0]
+  box[, `:=`(ftmi = fta - ftm, fg3mi = fg3a - fg3m, loss = as.integer(wl == 0))]
+  box <- merge(box, pbp_stats(season_label), by = c("game_id", "player_id"), all.x = TRUE)
+  for (v in c("ej", "flag", "tech", "gwbb", "pfd_ft")) set(box, which(is.na(box[[v]])), v, 0L)
+  # Before pfd was tracked, use free-throw trips only (an undercount) and flag the season
+  box[, pfd_est := season_label < pfd_tracked_from]
+  if (season_label < pfd_tracked_from) box[, pfd := pfd_ft]
+  box[, fpts := drop(as.matrix(.SD) %*% scoring), .SDcols = names(scoring)]
+  box[]
+}
+
+# Season label with an asterisk where fouls drawn come from free-throw trips only
+season_lbl <- function(s) ifelse(s < pfd_tracked_from, paste0(s, "*"), s)
+
+summarise_seasons <- function(box) {
+  box[, c(list(team = paste(unique(team_abbreviation), collapse = "/"),
+               gp = .N, fpts = sum(fpts), fpts_pg = mean(fpts)),
+          lapply(.SD, sum)),
+      by = .(season_year, player_id, player_name),
+      .SDcols = c("pts", "tov", "pf", "pfd", "blka", "ftmi", "fg3mi", "plus_minus",
+                  "loss", "tech", "flag", "ej", "gwbb")]
+}
+```
+
+## Every season (1996-97 to present)
+
+**Data gap:** *Personal Fouls Drawn* (`pfd`) is only tracked from **2005-06** on. Before that it is
+~0 in the box score, and the play-by-play foul rows don't name the fouled player. For those seasons
+(marked **\***), fouls drawn count only the fouls we can attribute: **free-throw trips**, where the
+shooter is the player who was fouled. Non-shooting fouls before the bonus, offensive fouls and loose-ball
+fouls drawn are missed, so asterisked scores run low. Every other category is complete back to 1996-97.
+
+```{r all-seasons}
+seasons <- sort(unique(box_all$season_year))
+games <- rbindlist(lapply(seasons, score_season))
+games[, season := season_lbl(season_year)]
+season_tot <- summarise_seasons(games)
+season_tot[, season := season_lbl(season_year)]
+
+games[, .(games = uniqueN(game_id), player_games = .N, pfd_per_game = mean(pfd),
+          ejections = sum(ej), flagrants = sum(flag), technicals = sum(tech),
+          buzzer_beaters = sum(gwbb)), by = season]
+```
+
+How much of the real fouls-drawn total do free-throw trips capture? Checked on the seasons where both
+exist:
+
+```{r pfd-check}
+games[pfd_est == FALSE, .(pfd = sum(pfd), ft_trips = sum(pfd_ft),
+                          share_captured = sum(pfd_ft) / sum(pfd),
+                          game_level_cor = cor(pfd, pfd_ft)), by = season_year]
+```
+
+### Highest scoring game and season, by year
+
+```{r best-by-year}
+best_game <- games[order(-fpts), .SD[1], by = season][
+  , .(season, game_player = player_name, game_date, matchup, game_fpts = fpts)]
+best_season <- season_tot[order(-fpts), .SD[1], by = season][
+  , .(season, season_player = player_name, team, gp, season_fpts = fpts)]
+knitr::kable(merge(best_game, best_season, by = "season")[order(-season)], digits = 1)
+```
+
+\* Fouls drawn = free-throw trips only.
+
+### Top 10 games, all seasons
+
+```{r top-games-all}
+show_cols <- c("season", "player_name", "team_abbreviation", "game_date", "matchup", "fpts", "min",
+               "pts", "tov", "pf", "pfd", "blka", "ftmi", "fg3mi", "plus_minus", "loss", "tech",
+               "flag", "ej")
+knitr::kable(games[order(-fpts)][1:10, ..show_cols], digits = 1)
+```
+
+### Top 10 seasons, all seasons
+
+```{r top-seasons-all}
+knitr::kable(season_tot[order(-fpts)][1:10, -c("player_id", "season_year")], digits = 1)
+```
+
+### All-time career leaders
+
+Total Evil points across every regular season in the data. Careers are only counted from 1996-97 on,
+and seasons marked \* undercount fouls drawn, so long careers that started in the '90s run low.
+
+```{r career}
+career <- games[, .(seasons = sprintf("%s to %s", min(season_year), max(season_year)),
+                    n_seasons = uniqueN(season_year), gp = .N,
+                    fpts = sum(fpts), fpts_pg = mean(fpts),
+                    est_pfd_seasons = uniqueN(season_year[pfd_est]),
+                    pts = sum(pts), tov = sum(tov), pf = sum(pf), pfd = sum(pfd), blka = sum(blka),
+                    tech = sum(tech), flag = sum(flag), ej = sum(ej)),
+                by = player_id]
+career <- merge(career, games[order(-game_date), .(player_name = player_name[1]), by = player_id],
+                by = "player_id")
+setcolorder(career, "player_name")
+knitr::kable(career[order(-fpts)][1:10, -"player_id"], digits = 1, big.mark = ",")
+```
+
+## Season awards
+
+* **Performance of the Year**: highest scoring game.
+* **Most Villainous Player (MVP)**: highest scoring season.
+* **First Team All Evil**: highest scoring season totals at each slot: 2 G, 2 F, 1 C.
+* **Swat Magnet**: most times blocked.
+* **The Early Shower**: most ejections.
+* **Kris Kringle Award**: most turnovers.
+
+Positions come from the NBA player index (`data/positions.csv`, made by `fetch_positions()` in
+`fetch_hoopr_season.R`), with one listed position per career. Hybrid listings use the **first-listed**
+position (`G-F` → G, `F-G` and `F-C` → F, `C-F` → C). Category ties go to the player with more fantasy
+points; the `tied` column says how many others had the same total. Seasons still in progress show
+awards to date.
+
+```{r awards}
+positions <- fread("data/positions.csv")[, .(player_id, position, pos = substr(position, 1, 1))]
+season_tot <- merge(season_tot, positions, by = "player_id", all.x = TRUE)
+season_tot[is.na(pos), .N, by = season]   # players with no listed position (left off All-Evil)
+
+stat_award <- function(d, award, stat) {
+  d <- d[order(-get(stat), -fpts)]
+  if (!nrow(d) || d[[stat]][1] == 0) return(NULL)
+  d[1, .(season, award, player_name, team, value = get(stat), tied = sum(d[[stat]] == d[[stat]][1]) - 1L)]
+}
+
+awards <- rbindlist(lapply(split(season_tot, by = "season"), function(d) rbindlist(list(
+  d[order(-fpts)][1, .(season, award = "Most Villainous Player", player_name, team, value = fpts, tied = 0L)],
+  stat_award(d, "Swat Magnet", "blka"),
+  stat_award(d, "The Early Shower", "ej"),
+  stat_award(d, "Kris Kringle Award", "tov")))))
+
+poty <- games[order(-fpts), .SD[1], by = season][
+  , .(season, award = "Performance of the Year", player_name,
+      team = paste0(team_abbreviation, ", ", format(game_date, "%b %d %Y"), " ", matchup),
+      value = fpts, tied = 0L)]
+awards <- rbind(poty, awards)
+
+all_evil <- rbindlist(lapply(split(season_tot[!is.na(pos)], by = "season"), function(d) rbind(
+  d[pos == "G"][order(-fpts)][1:2][, slot := c("G1", "G2")],
+  d[pos == "F"][order(-fpts)][1:2][, slot := c("F1", "F2")],
+  d[pos == "C"][order(-fpts)][1][, slot := "C"])))[
+  , .(season, slot, player_name, position, team, fpts)]
+```
+
+### Award winners by season
+
+```{r awards-table}
+award_order <- c("Performance of the Year", "Most Villainous Player", "Swat Magnet",
+                 "The Early Shower", "Kris Kringle Award")
+awards[, label := sprintf("%s (%s%s)", player_name, format(value, big.mark = ",", drop0trailing = TRUE, trim = TRUE),
+                          fifelse(tied > 0, paste0(", tied w/ ", tied), ""))]
+awards[, award := factor(award, award_order)]
+knitr::kable(dcast(awards, season ~ award, value.var = "label")[order(-season)])
+```
+
+### First Team All Evil by season
+
+```{r all-evil-table}
+all_evil[, label := sprintf("%s (%s)", player_name, format(fpts, big.mark = ",", drop0trailing = TRUE, trim = TRUE))]
+all_evil[, slot := factor(slot, c("G1", "G2", "F1", "F2", "C"))]
+knitr::kable(dcast(all_evil, season ~ slot, value.var = "label")[order(-season)])
+```
+
+## 2025-26 deep dive
+
+```{r cur}
+cur <- games[season_year == "2025-26"]
+cur[gwbb > 0, .(game_date, player_name, matchup, pts)][order(game_date)]
+```
+
+### Highest scoring games
+
+```{r top-games}
+knitr::kable(cur[order(-fpts)][1:10, ..show_cols], digits = 1)
+```
+
+### Highest scoring seasons
+
+```{r top-seasons}
+cur_tot <- season_tot[season_year == "2025-26"]
+knitr::kable(cur_tot[order(-fpts)][1:10, -c("player_id", "season_year")], digits = 1)
+```
+
+Per game (minimum 41 games played):
+
+```{r top-seasons-pg}
+knitr::kable(cur_tot[gp >= 41][order(-fpts_pg)][1:10, -c("player_id", "season_year")], digits = 1)
+```
