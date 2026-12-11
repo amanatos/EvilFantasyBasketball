@@ -1,7 +1,8 @@
 # Evil Fantasy Basketball
 # Run from RStudio with "Run App", or: Rscript -e "shiny::runApp('app', launch.browser = TRUE)"
 #
-# Data:  data/live.rds     current season, rebuilt by ../refresh_live.R
+# Data:  data/live.rds     current season, rebuilt by ../refresh_live.R. The published site downloads newer
+#                          copies from the live-data branch on GitHub, which ../publish_live.R updates.
 #        data/history.rds  completed seasons, built once by ../build_history.R
 # Text:  about.md          the About page
 # Rules: R/scoring.R       point values (Shiny loads this file automatically)
@@ -12,9 +13,40 @@ library(bslib)
 refresh_minutes <- 30   # while the app is open, look for new games this often
 
 history <- readRDS("data/history.rds")
-SEASON <- readRDS("data/live.rds")$season   # shown behind the title
 
 # ---- Live data ---------------------------------------------------------------------------------
+
+# The published site doesn't have the raw data, so it downloads finished scores instead of fetching games.
+hosted <- !dir.exists("../data/pbp")
+live_url <- "https://raw.githubusercontent.com/amanatos/EvilFantasyBasketball/live-data/live.rds"
+live_file <- "data/live.rds"
+if (hosted) {
+  live_file <- tempfile("live_", fileext = ".rds")
+  file.copy("data/live.rds", live_file)   # shown until a newer one arrives
+}
+
+# Replace live_file with the copy on GitHub, at most every 10 minutes. If the download fails, is older, or
+# doesn't have the columns this version of the app needs, the current scores stay up.
+last_download <- as.POSIXct(0)
+download_live <- function() {
+  if (difftime(Sys.time(), last_download, units = "mins") < 10) return(invisible())
+  last_download <<- Sys.time()
+  old_timeout <- options(timeout = 15); on.exit(options(old_timeout))
+  tmp <- tempfile(tmpdir = dirname(live_file)); on.exit(unlink(tmp), add = TRUE)
+  tryCatch({
+    download.file(live_url, tmp, mode = "wb", quiet = TRUE)
+    new <- readRDS(tmp); old <- readRDS(live_file)
+    stopifnot("missing data" = all(names(old) %in% names(new)),
+              "missing columns" = all(names(old$games) %in% names(new$games)),
+              "older than what is showing" = max(new$games$game_date) >= max(old$games$game_date))
+    file.rename(tmp, live_file)
+  }, error = function(e) message("Scores not downloaded: ", conditionMessage(e)),
+     warning = function(w) message("Scores not downloaded: ", conditionMessage(w)))
+  invisible()
+}
+if (hosted) download_live()
+
+SEASON <- readRDS(live_file)$season   # shown behind the title
 
 # The Rscript to fetch with. The fetch needs hoopR, and each R version has its own project library, so
 # if this R (e.g. the one RStudio uses) lacks hoopR, use the newest installed R that has it.
@@ -32,11 +64,10 @@ fetch_rscript <- function(root) {
 }
 
 # Start refresh_live.R in the background if it hasn't been tried in the last `refresh_minutes`.
-# Only runs on the computer that has the raw data. A hosted copy doesn't, so there it does nothing and
-# live.rds is updated by pushing a new one to GitHub.
+# Only on the computer that has the raw data; the published site downloads scores instead.
 maybe_refresh <- function() {
+  if (hosted) return(download_live())
   root <- normalizePath("..")
-  if (!dir.exists(file.path(root, "data", "pbp"))) return(invisible())
   log <- file.path(normalizePath("data"), "refresh.log")
   if (file.exists(log) && difftime(Sys.time(), file.mtime(log), units = "mins") < refresh_minutes)
     return(invisible())
@@ -377,8 +408,8 @@ server <- function(input, output, session) {
 
   # Re-read when the contents of live.rds change, so open pages update on their own. Comparing contents
   # rather than the file time means a refresh with no new games doesn't close an open dropdown.
-  live <- reactivePoll(5000, session, function() tools::md5sum("data/live.rds"),
-                       function() readRDS("data/live.rds"))
+  live <- reactivePoll(5000, session, function() tools::md5sum(live_file),
+                       function() readRDS(live_file))
 
   output$updated <- renderText(paste("Through games of", date_fmt(max(live()$games$game_date))))
 

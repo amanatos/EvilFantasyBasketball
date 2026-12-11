@@ -1,0 +1,61 @@
+# Fetches new games and updates the scores on the published site. See publish_live.R.
+name: Update scores
+
+on:
+  schedule:
+    - cron: "17 * * 1-4,10-12 *"   # every hour during the regular season
+  workflow_dispatch:               # adds a "Run workflow" button on the Actions page
+  push:
+    branches: [main]
+    paths:
+      - app/R/scoring.R
+      - refresh_live.R
+      - publish_live.R
+      - fetch_*.R
+      - .github/workflows/update-scores.yml
+
+permissions:
+  contents: write
+
+concurrency: update-scores
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RENV_CONFIG_AUTOLOADER_ENABLED: "FALSE"   # renv.lock is only what the site needs; this also needs hoopR
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install packages
+        run: Rscript -e 'install.packages(c("hoopR", "data.table"))'
+
+      - name: Check that the NBA stats site answers
+        run: |
+          timeout 180 Rscript -e 'd <- hoopR::nba_playergamelogs(season = "2025-26", player_id = "2544")[[1]]; stopifnot(NROW(d) > 0)' \
+            || { echo "::error::The NBA stats site did not answer GitHub. Run publish_live.R from your own computer instead."; exit 1; }
+
+      # Games already downloaded, so each run only fetches new ones
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/hoopr_cache
+          key: games-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: games-
+
+      - name: Fetch, score and publish
+        run: Rscript publish_live.R
+
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('data/hoopr_cache/**') != ''
+        with:
+          path: data/hoopr_cache
+          key: games-${{ github.run_id }}-${{ github.run_attempt }}

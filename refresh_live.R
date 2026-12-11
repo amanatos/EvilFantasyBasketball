@@ -32,6 +32,7 @@ refresh_live <- function(season = current_season(), fetch = TRUE) {
 
   # One position per player: the first one listed (G-F counts as G). A player who isn't in the list
   # yet, such as a new signing, means it is out of date, so fetch it again.
+  if (!file.exists("data/positions.csv")) fetch_positions(season)
   read_positions <- function() fread("data/positions.csv", encoding = "UTF-8")[
     position != "", .(player_id, pos = substr(position, 1, 1))]
   positions <- read_positions()
@@ -40,6 +41,13 @@ refresh_live <- function(season = current_season(), fetch = TRUE) {
              error = function(e) message("Positions not updated: ", conditionMessage(e)))
   }
   positions <- positions[player_id %in% games$player_id]
+
+  # Fewer games than before means a download came back incomplete. Keep the old file.
+  if (file.exists("app/data/live.rds")) {
+    old <- readRDS("app/data/live.rds")
+    if (old$season == season && nrow(games) < nrow(old$games))
+      stop("only ", nrow(games), " player-games, but live.rds already has ", nrow(old$games))
+  }
 
   dir.create("app/data", recursive = TRUE, showWarnings = FALSE)
   tmp <- tempfile(tmpdir = "app/data", fileext = ".tmp") # write then rename: the app never sees a partial file
