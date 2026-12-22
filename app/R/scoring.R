@@ -146,14 +146,37 @@ record_holders <- function(d, stats) {
 }
 
 # The n stats that added the most points, e.g. "9 turnovers, 6 shots blocked, 1 ejection"
-top_sources <- function(row, n = 3) {
+# source_items() gives them as a vector named by stat; top_sources() joins them into one line.
+source_items <- function(row, n = 3, good = FALSE) {
   count <- unlist(row[, names(scoring), with = FALSE])
-  top <- head(order(-count * scoring), n)
-  top <- top[(count * scoring)[top] > 0]
+  # good = TRUE gives the stats that took the most points away instead (for the fewest-Evil-points records)
+  sign <- if (good) -1 else 1
+  top <- head(order(-sign * count * scoring), n)
+  top <- top[sign * (count * scoring)[top] > 0]
   one <- ifelse(scoring_rules$stat == "blka", "shot blocked",
                 tolower(sub("^Personal foul drawn$", "foul drawn", scoring_rules$label)))
   items <- ifelse(names(scoring)[top] == "plus_minus", paste(sub("-", "\u2212", count[top]), "plus/minus"),
                paste(format(count[top], big.mark = ",", trim = TRUE),
                      ifelse(count[top] == 1, one[top], scoring_rules$plural[top])))
-  paste(gsub(" ", "\u00a0", items), collapse = ", ")   # non-breaking spaces keep each stat on one line
+  setNames(items, names(scoring)[top])
+}
+top_sources <- function(row, n = 3, good = FALSE) {
+  paste(gsub(" ", "\u00a0", source_items(row, n, good)), collapse = ", ")   # non-breaking spaces keep each stat on one line
+}
+
+# What the Player of the Month, Award Race and All-Evil Team pages need to show a finished season:
+# every player's totals (with position), the top of each month, and the top few games, quarters and
+# fourth-quarter totals. `positions` is player_id and pos. Built for each season by build_history.R.
+season_archive <- function(games, quarters, positions, keep = 10) {
+  totals <- total_by_player(games)
+  totals[positions, on = "player_id", pos := i.pos]
+  by_month <- total_by_player(copy(games)[, start := as.Date(format(game_date, "%Y-%m-01"))], "start")
+  top <- function(d) d[order(-fpts)][seq_len(min(.N, keep))]
+  list(totals = totals,
+       months = by_month[order(start, -fpts)][, head(.SD, keep), by = start],
+       top_games = top(games),
+       # each player's Evil-est and least Evil game of the season, for the Players page
+       extremes = unique(rbind(games[order(-fpts)][, .SD[1], by = player_id], games[order(fpts)][, .SD[1], by = player_id])),
+       top_quarters = top(quarters),
+       fourth = top(total_by_player(quarters[period == 4])))
 }

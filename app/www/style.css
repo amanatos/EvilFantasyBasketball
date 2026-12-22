@@ -343,3 +343,116 @@ h1, h2, h3, p { margin: 0; }
   .team-card .nav-pills .nav-link { padding: 9px 10px; font-size: 15px; }
   .court { border-left: 0; border-right: 0; }
 }
+
+/* Season picker on Player of the Month, Award Race and All-Evil Teams */
+.season-picker { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0 auto 22px; }
+.season-picker label { margin: 0; font-family: var(--font-cond); font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--efb-cream-dim); }
+.season-picker .shiny-input-container { width: auto; margin: 0; }
+.season-picker select {
+  min-width: 130px; padding: 8px 36px 8px 14px; border-radius: 8px; cursor: pointer;
+  font-family: var(--font-cond); font-size: 18px; letter-spacing: 0.06em;
+  color: var(--efb-cream); background-color: var(--efb-panel); border: 1px solid var(--efb-orange);
+}
+.season-picker select:focus { outline: 2px solid var(--efb-orange-text); outline-offset: 2px; box-shadow: none; }
+
+/* Seven tabs: tighten the navbar on mid-size screens so it stays on one line */
+@media (min-width: 768px) and (max-width: 1199px) {
+  .nav-brand { font-size: 1.2rem; }
+  .navbar .nav { gap: 4px; }
+  .navbar .nav-link { letter-spacing: 0.03em; font-size: 13px; padding-left: 4px; padding-right: 4px; }
+}
+
+/* ---- Players page ---- */
+.player-card { max-width: 1000px; }
+.player-search { max-width: 520px; margin: 0 auto 22px; }
+.player-search .selectize-input, .player-search .selectize-dropdown {
+  background: var(--efb-panel); color: var(--efb-cream); border: 1px solid var(--efb-orange);
+  font-family: var(--font-cond); font-size: 18px; letter-spacing: 0.04em; box-shadow: none;
+}
+.player-search .selectize-input { padding: 10px 14px; }
+.player-search .selectize-input input { color: var(--efb-cream); font-size: 18px; }
+.player-search .selectize-input > .item { color: var(--efb-cream); }
+.player-search .selectize-dropdown .active { background: rgba(232,112,31,0.25); color: var(--efb-cream); }
+.player-search .selectize-dropdown .option { padding: 8px 14px; }
+.player-head { display: flex; align-items: flex-end; gap: 16px; max-width: 520px; margin: 0 auto 20px;
+  padding: 10px 16px 0; border-radius: 10px; background: linear-gradient(90deg, var(--efb-row), var(--efb-row-deep)); }
+.player-head .headshot { flex-basis: 130px; height: 94px; order: 2; }
+.player-head .lb-name { align-self: center; padding: 10px 0; }
+.player-head .lb-last { font-size: 30px; }
+.stat-tiles { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 26px; }
+.stat-tile { flex: 1 1 130px; max-width: 180px; text-align: center; padding: 12px 8px; border-radius: 8px;
+  border: 1px solid rgba(242,232,213,0.1); background: rgba(6,13,34,0.45); }
+.stat-value { font-family: var(--font-cond); font-weight: 600; font-size: 28px; line-height: 1.1; }
+.stat-label { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--efb-cream-dim); margin-top: 2px; }
+.stat-sub { font-size: 13px; color: var(--efb-orange-text); }
+.player-sub { font-family: var(--font-cond); font-size: 20px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--efb-orange-text); margin: 6px 0 10px; }
+.table-wrap { overflow-x: auto; margin-bottom: 26px; }
+.player-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.player-table th { text-align: left; font-family: var(--font-cond); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase;
+  font-size: 12px; color: var(--efb-cream-dim); padding: 6px 10px; border-bottom: 1px solid rgba(242,232,213,0.2); white-space: nowrap; }
+.player-table td { padding: 8px 10px; border-bottom: 1px solid rgba(242,232,213,0.08); vertical-align: top; }
+.pt-season, .pt-pts, .pt-rank { white-space: nowrap; font-family: var(--font-cond); font-size: 16px; }
+.pt-pts { color: var(--efb-orange-text); font-weight: 600; }
+.pt-src { color: var(--efb-cream-dim); min-width: 220px; }
+.pt-awards { color: var(--efb-orange-text); font-weight: 600; min-width: 160px; }
+.tag-live { margin-left: 8px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--efb-orange-text); }
+.won-list { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
+.won-list li { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-radius: 8px; background: rgba(6,13,34,0.45); border: 1px solid rgba(242,232,213,0.08); }
+.won-n { flex: 0 0 44px; text-align: center; font-family: var(--font-cond); font-weight: 600; font-size: 22px; padding: 4px 0; border-radius: 6px;
+  background: linear-gradient(var(--efb-orange-hi), var(--efb-orange-lo)); }
+.won-name { display: block; font-family: var(--font-cond); font-size: 17px; letter-spacing: 0.04em; text-transform: uppercase; }
+.won-when { display: block; font-size: 13px; color: var(--efb-cream-dim); }
+
+/* Player names that link to the Players page */
+.player-link { display: block; color: inherit; text-decoration: none; cursor: pointer; }
+.player-link:hover .lb-last, .player-link:focus-visible .lb-last { text-decoration: underline; text-decoration-color: var(--efb-orange-text); text-underline-offset: 3px; }
+.stat-tile .stat-sub { font-size: 12px; line-height: 1.3; }
+
+/* Gold: stats that are records */
+:root { --efb-gold: #ffd24a; }
+.gold-text { color: var(--efb-gold) !important; text-shadow: 0 0 10px rgba(255,210,74,0.35); }
+.gold-text::before { content: "\2605\00a0"; font-size: 0.85em; }
+td.pt-pts.gold-text::before, .pt-src .gold-text::before { content: none; }
+.pt-src .gold-text { font-weight: 600; }
+.stat-tile.gold { border-color: var(--efb-gold); background: linear-gradient(180deg, rgba(255,210,74,0.16), rgba(6,13,34,0.45)); box-shadow: 0 0 14px rgba(255,210,74,0.25); }
+.stat-tile.gold .stat-value { color: var(--efb-gold); }
+.stat-tile.gold .stat-label::before { content: "\2605\00a0"; color: var(--efb-gold); }
+
+/* Awards on the Players page: small, several to a row */
+.won-list { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+.won-list li { gap: 10px; padding: 5px 9px; }
+.won-n { flex-basis: 30px; font-size: 16px; padding: 2px 0; }
+.won-name { font-size: 14px; line-height: 1.2; }
+.won-when { font-size: 12px; line-height: 1.25; }
+
+/* Hall of Fame */
+.hof-blurb { max-width: 60ch; line-height: 1.5; }
+.hof-blurb ul { padding-left: 1.2em; margin: 0; }
+.hof-blurb li { margin: 4px 0; }
+ul.lb { list-style: none; padding: 0; margin: 0; }
+
+/* Hall of Fame: smaller rows, two across when there is room */
+.hof-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); gap: 8px 10px; }
+.hof-list li { margin: 0; }
+.hof-list .lb-row { min-height: 48px; gap: 4px; }
+.hof-list .lb-body { gap: 8px; padding-left: 8px; padding-right: 10px; }
+.hof-list .headshot { flex-basis: 56px; height: 42px; }
+.hof-list .lb-name { padding: 3px 0; }
+.hof-list .lb-first { display: inline; font-size: 11px; }
+.hof-list .lb-last { display: inline; font-size: 17px; }
+.hof-list .lb-meta { font-size: 12px; margin-top: 1px; }
+.hof-list .lb-score { min-width: 0; font-size: 19px; }
+.hof-list .lb-sources { margin-top: 2px; font-size: 12px; line-height: 1.3; }
+
+/* Hall of Famer tag */
+.hof-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; vertical-align: 0.18em;
+  background: var(--efb-gold); color: #3a2a00; border-radius: 3px;
+  font-size: 0.5em; font-weight: 600; letter-spacing: 0.08em; line-height: 1.3;
+}
+.hof-line { text-align: center; margin: -8px 0 16px; font-size: 14px; letter-spacing: 0.04em; color: var(--efb-cream-dim); }
+.hof-line .hof-tag { font-size: 12px; margin: 0 8px 0 0; vertical-align: 1px; }
+.lb-first .hof-tag { display: none; }
+.hof-tag::before { content: "\2605\00a0"; }
+

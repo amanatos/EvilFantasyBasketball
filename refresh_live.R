@@ -26,7 +26,7 @@ fetch_games <- function(season) {
 }
 
 # Add one finished season to the summary build_history.R makes, without re-scoring all the others
-add_season <- function(history, season, games, quarters) {
+add_season <- function(history, season, games, quarters, positions) {
   stopifnot(!season %in% history$seasons)
   top <- function(old, new) rbind(old, new, fill = TRUE)[order(-fpts)][1:100]
   season_tot <- total_by_player(games, "season_year")
@@ -41,7 +41,8 @@ add_season <- function(history, season, games, quarters) {
        fourth_tot = top(history$fourth_tot, total_by_player(quarters[period == 4], "season_year")),
        game_records = records(history$game_records, games, game_record_stats),
        season_records = records(history$season_records, season_tot, season_record_stats),
-       career = career, seasons = c(history$seasons, season), built = Sys.time())
+       career = career, seasons = c(history$seasons, season),
+       archive = c(history$archive, setNames(list(season_archive(games, quarters, positions)), season)), built = Sys.time())
 }
 
 # When a new season starts, put the one that just ended into app/data/history.rds. Its games are fetched
@@ -56,7 +57,8 @@ finish_season <- function(season) {
   games <- score_season(season, read_box(sprintf("data/box/player_boxscores_%s.csv", season)), pbp)
   missing <- setdiff(games$game_id, sub("\\.rds$", "", list.files(file.path("data/hoopr_cache", season))))
   if (length(missing)) stop("no play-by-play for ", length(missing), " games of ", season, "; will try again next time")
-  saveRDS(add_season(history, season, games, score_quarters(season, games, pbp)), "app/data/history.rds.tmp")
+  saveRDS(add_season(history, season, games, score_quarters(season, games, pbp),
+                      fread("data/positions.csv", encoding = "UTF-8")[position != "", .(player_id, pos = substr(position, 1, 1))]), "app/data/history.rds.tmp")
   file.rename("app/data/history.rds.tmp", "app/data/history.rds")
 }
 

@@ -102,6 +102,20 @@ top_stat <- function(d, stat, n = 5) {
   head(d[, rank := seq_len(.N)], n)
 }
 
+# The fewest Evil points (the good guys), with ties sharing a rank like top_n(). Empty in, empty out.
+bottom_n <- function(d, n = 5) {
+  if (!nrow(d)) return(data.table(fpts = numeric(), rank = integer()))
+  d <- d[order(fpts)][, rank := frank(fpts, ties.method = "min")]
+  d[rank <= n]
+}
+
+# Seasons only count for the fewest-points awards if the player played at least half the games of whoever played the most
+qualified <- function(totals) totals[gp >= 0.5 * max(gp)]
+
+# The two "fewest Evil points" awards. Change a name here and it changes everywhere.
+low_game_award   <- "Halo Award"
+low_season_award <- "Tryhard Award"
+
 # All-Evil team 1, 2 or 3: the next two guards, next two forwards and next center by Evil points.
 # Ties go to the player who needed fewer games.
 all_evil_team <- function(totals, team) {
@@ -111,6 +125,139 @@ all_evil_team <- function(totals, team) {
         pick("F", pair)[, spot := paste0("f", seq_len(.N))],
         pick("C", team)[, spot := rep("c", .N)])
 }
+
+# The counted-stat awards on the Award Race page (name = stat). Keep in step with the stat_award() lines there.
+stat_awards <- c("Swat Magnet" = "blka", "Kris Kringle Award" = "tov", "Bricklayer Award" = "fg3mi",
+                 "Hack-a-Shaq Award" = "ftmi", "Early Shower" = "ej", "Bad Noodle Award" = "flag",
+                 "NBA\u2019s Biggest Donor" = "tech", "Hacker Award" = "pf", "Teacher\u2019s Pet" = "pfd")
+
+# Everyone who won something in each finished season: one row per player per award per season.
+# Uses the archive, so it only needs to be as good as the Player of the Month, Award Race and All-Evil Teams pages.
+award_winners <- function(archive) {
+  rbindlist(lapply(names(archive), function(s) {
+    a <- archive[[s]]; t <- a$totals
+    # tb is what breaks a tie in wins: the player's total of this column over the seasons they won
+    pick <- function(d, award, tb = "fpts", detail = "") {
+      if (nrow(d)) data.table(player_id = d$player_id, player_name = d$player_name, season = s, award = award,
+                              detail = detail, tb = d[[tb]])
+    }
+    one <- function(award, d) pick(top_n(d, 1), award)
+    # fewest points wins; a bigger tb is better, so negate
+    bottom <- function(award, d) { x <- bottom_n(d, 1); x[, neg := -fpts]; pick(x, award, tb = "neg") }
+    rbindlist(c(
+      list(one("Most Villainous Player", t), one("Performance of the Year", a$top_games),
+           one("Anti-Klay Award", a$top_quarters), one("Dark Lord of the Fourth", a$fourth),
+           bottom(low_game_award, a$extremes), bottom(low_season_award, qualified(t))),
+      # Counted stats are broken by the total of the stat; ejections, flagrants and technicals are rare, so Evil points
+      lapply(names(stat_awards), function(n) {
+        stat <- stat_awards[[n]]
+        pick(top_stat(t, stat, 1), n, tb = if (stat %in% c("ej", "flag", "tech")) "fpts" else stat)
+      }),
+      lapply(unique(a$months$start), function(m) pick(top_n(a$months[start == m], 1), "Player of the Month")),
+      lapply(1:3, function(k) pick(all_evil_team(t, k), "All-Evil Selections", "fpts", c("First", "Second", "Third")[k]))))
+  }))
+}
+
+# The 5 players with the most wins of one award. Ties go to the larger total of the tiebreak column (see award_winners).
+award_leaders <- function(winners, award_name, top = 5) {
+  d <- winners[award == award_name,
+               .(n = .N, tb = sum(tb), seasons = list(unique(season)), player_name = player_name[.N],
+                 detail = if (award_name == "All-Evil Selections")
+                   paste(sprintf("%d\u00a0%s", c(sum(detail == "First"), sum(detail == "Second"), sum(detail == "Third")),
+                                 c("First Team", "Second Team", "Third Team")), collapse = ", ") else ""),
+               by = player_id]
+  head(d[order(-n, -tb, player_name)][, rank := seq_len(.N)], top)
+}
+
+# "2004-05, 2006-07" for a few seasons, "7 seasons, 1998-99 to 2010-11" for more
+seasons_won <- function(s) {
+  if (length(s) <= 3) paste(season_lbl(s), collapse = ", ")
+  else paste0(length(s), "\u00a0seasons, ", season_lbl(min(s)), " to ", season_lbl(max(s)))
+}
+
+# ---- Hall of Fame ----------------------------------------------------------------------------------
+# Ways in: win Most Villainous Player, reach hof_points All-Evil points (First Team 3, Second 2, Third 1),
+# or be voted in by the fans. Nobody gets in until they retire. Retirements and fan votes are entered by hand
+# in data/hall_of_fame.csv (player_id, player_name, retired = last season, fan_vote = year voted in, finalist = any text to add
+# a retired player to the fan-vote finalists by hand; blank otherwise).
+hof_points <- 15      # All-Evil points that earn a bid
+hof_close  <- 8       # "getting close" for the on-track list
+hof_finalist_pts <- 10  # retired players with this many All-Evil points are fan-vote finalists automatically
+hof_finalist_n   <- 10  # finalists per year
+
+hof_table <- function(winners) {
+  mvp <- winners[award == "Most Villainous Player", .(mvps = .N), by = player_id]
+  ae <- winners[award == "All-Evil Selections"]
+  ae <- ae[, .(pts = sum(c(First = 3, Second = 2, Third = 1)[detail]), first = sum(detail == "First"),
+               second = sum(detail == "Second"), third = sum(detail == "Third")), by = player_id]
+  nm <- winners[, .(player_name = player_name[.N]), by = player_id]
+  d <- merge(merge(nm, mvp, by = "player_id", all.x = TRUE), ae, by = "player_id", all.x = TRUE)
+  for (col in c("mvps", "pts", "first", "second", "third")) set(d, which(is.na(d[[col]])), col, 0)
+  d[, qualifies := mvps > 0 | pts >= hof_points]
+  d[]
+}
+
+# data/hall_of_fame_settings.csv: set show_finalists to "yes" to show the Fan Vote Finalists on the page.
+hof_show_finalists <- function(file = "data/hall_of_fame_settings.csv") {
+  if (!file.exists(file)) return(FALSE)
+  s <- fread(file, colClasses = "character")
+  isTRUE(tolower(trimws(s[setting == "show_finalists", value][1])) %in% c("yes", "true", "1"))
+}
+
+# data/league_champions.csv (season, name, note): league winners, added by hand. The section stays hidden while it is empty.
+hof_champions <- function(file = "data/league_champions.csv") {
+  if (!file.exists(file)) return(data.table(season = character(), name = character(), note = character()))
+  fread(file, colClasses = "character", encoding = "UTF-8", fill = TRUE)[!is.na(name) & nzchar(name)][order(season, decreasing = TRUE)]
+}
+
+hof_entries <- function(file = "data/hall_of_fame.csv") {
+  if (!file.exists(file)) return(data.table(player_id = integer(), player_name = character(), retired = character(), fan_vote = character(), finalist = character()))
+  e <- fread(file, colClasses = list(character = c("retired", "fan_vote", "finalist")), encoding = "UTF-8")
+  if (!"finalist" %in% names(e)) e[, finalist := ""]
+  e[, `:=`(retired = trimws(retired), fan_vote = trimws(fan_vote), finalist = trimws(finalist))]
+  e[]
+}
+
+# Everyone in the Hall of Fame (retired, and in by MVP, All-Evil points or fan vote), plus the table of every player with retirement and
+# fan-vote columns filled in. method says how they got in; year is the season they retired (or the fan-vote year).
+hof_inductees <- function(winners, e) {
+    d <- hof_table(winners)
+    d <- merge(d, e[, .(player_id, retired, fan_vote)], by = "player_id", all.x = TRUE)
+    d[, is_retired := !is.na(retired) & nzchar(retired)]
+    d[, fan := !is.na(fan_vote) & nzchar(fan_vote)]
+    inducted <- d[is_retired & (qualifies | fan)]
+    # induction year: the season they retired, or the year the fans voted them in
+    inducted[, year := ifelse(fan & !qualifies, fan_vote, retired)]
+    inducted <- inducted[order(-year, -mvps, -pts)]
+    # fan-voted players may have no archive wins at all, so add them from the file
+    missing <- e[nzchar(fan_vote) & nzchar(retired) & !player_id %in% inducted$player_id]
+    if (nrow(missing)) inducted <- rbind(inducted, data.table(player_id = missing$player_id, player_name = missing$player_name,
+      mvps = 0, pts = 0, first = 0, second = 0, third = 0, qualifies = FALSE, retired = missing$retired,
+      fan_vote = missing$fan_vote, is_retired = TRUE, fan = TRUE, year = missing$fan_vote), fill = TRUE)
+    inducted[, method := ifelse(mvps > 0, "Auto-bid (MVP)", ifelse(pts >= hof_points, "Auto-bid (All-Evil Teams)", "Fan Vote"))]
+  list(d = d, inducted = inducted)
+}
+
+# One Hall of Fame row: [photo] [name + why] [season] with the numbers underneath
+# With a method ("Auto-bid (MVP)" etc.) the line under the name says how they got in, and the numbers go underneath.
+hof_row <- function(r, score, method = NULL) {
+  stats <- c(if (r$mvps > 0) sprintf("%d\u00a0MVP%s", r$mvps, if (r$mvps > 1) "s" else ""),
+             if (r$pts > 0) sprintf("%s All-Evil points", r$pts))
+  why <- c(stats, if (!is.na(r$fan_vote) && nzchar(r$fan_vote)) "Fan vote")
+  counts <- sprintf("%d First, %d Second, %d Third Team", r$first, r$second, r$third)
+  tags$li(div(class = "lb-row",
+      div(class = "lb-body", headshot(r$player_id),
+          name_block(r$player_name, if (is.null(method)) paste(why, collapse = " \u00b7 ") else method, r$player_id),
+          div(class = "lb-score", score))),
+      div(class = "lb-sources", if (is.null(method)) counts else paste(c(stats, counts), collapse = " \u00b7 ")))
+}
+
+# Order awards are listed in on a player's page
+award_order <- c("Most Villainous Player", "Performance of the Year", "Anti-Klay Award", "Dark Lord of the Fourth",
+                 low_season_award, low_game_award, names(stat_awards), "Player of the Month", "All-Evil Selections")
+
+# "Player of the Month" stays as is; an All-Evil selection is named for its team
+award_label <- function(award, detail) ifelse(award == "All-Evil Selections", paste0("All-Evil ", detail, " Team"), award)
 
 month_table <- function(season) {
   y <- as.integer(substr(season, 1, 4))
@@ -128,12 +275,18 @@ all_time <- function(live) {
                        gp = sum(gp), fpts = sum(fpts)), lapply(.SD, sum)),
                    by = player_id, .SDcols = names(scoring)]
   new_seasons <- total_by_player(new, "season_year")
+  # Fewest points: every player's best game of each finished season, and each finished season's qualifying totals
+  extremes <- if (length(history$archive)) rbindlist(lapply(history$archive, `[[`, "extremes"), fill = TRUE) else new[0]
+  all_seasons <- if (length(history$archive))
+    rbindlist(lapply(names(history$archive), function(s) cbind(season_year = s, qualified(history$archive[[s]]$totals))), fill = TRUE)
   with_new <- function(old, d, stats) record_holders(unique(rbind(rbindlist(old), d, fill = TRUE)), stats)
   list(games = top_n(rbind(history$top_games, new, fill = TRUE)),
        seasons = top_n(rbind(history$season_tot, new_seasons)),
        career = top_n(career),
        quarter = top_n(rbind(history$top_quarters, new_quarters, fill = TRUE), 1),
        fourth = top_n(rbind(history$fourth_tot, total_by_player(new_quarters[period == 4], "season_year")), 1),
+       low_game = bottom_n(rbind(extremes, new, fill = TRUE), 1),
+       low_season = if (is.null(all_seasons)) bottom_n(new_seasons[0], 1) else bottom_n(all_seasons, 1),
        game_records = with_new(history$game_records, new, game_record_stats),
        season_records = with_new(history$season_records, new_seasons, season_record_stats))
 }
@@ -156,6 +309,16 @@ brand <- function(size, tag = div, script = SEASON) {
       span(class = "brand-year", script))
 }
 
+# Seasons that can be picked on the Player of the Month, Award Race and All-Evil Teams pages: this one,
+# then each finished season in the history, newest first.
+past_seasons <- rev(names(get_history(readRDS(live_file))$archive))
+season_picker <- function(id) {
+  if (!length(past_seasons)) return(NULL)
+  div(class = "season-picker",
+      tags$label(`for` = id, "Season"),
+      selectInput(id, NULL, choices = c(SEASON, setdiff(past_seasons, SEASON)), selected = SEASON, selectize = FALSE))
+}
+
 # Official NBA photo, looked up by player id. If there isn't one, the plain silhouette behind it shows.
 headshot <- function(player_id = NULL) {
   div(class = "headshot",
@@ -165,11 +328,12 @@ headshot <- function(player_id = NULL) {
 }
 
 # "Shareef Abdur-Rahim" -> small "Shareef", big "Abdur-Rahim"
-name_block <- function(name, meta) {
+# With a player id, the name is a link to that player's page (see the click handler in the page header)
+name_block <- function(name, meta, id = NULL) {
   first <- if (grepl(" ", name)) sub(" .*", "", name) else ""
+  who <- tagList(span(class = "lb-first", first), " ", span(class = "lb-last", sub("^\\S+ ", "", name)))
   div(class = "lb-name",
-      span(class = "lb-first", first), " ",
-      span(class = "lb-last", sub("^\\S+ ", "", name)),
+      if (is.null(id)) who else tags$a(class = "player-link", href = "#", `data-player` = as.integer(id), who),
       span(class = "lb-meta", meta))
 }
 
@@ -184,7 +348,7 @@ leader_list <- function(d, meta, score = function(r) pts_fmt(r$fpts), detail = t
           div(class = "lb-rank", r$rank),
           div(class = "lb-body",
               div(class = "lb-score", score(r)),
-              name_block(r$player_name, meta(r)),
+              name_block(r$player_name, meta(r), r$player_id),
               headshot(r$player_id))),
       div(class = "lb-sources", detail(r)))
   }))
@@ -203,7 +367,7 @@ month_row <- function(month, winner = NULL, leading = FALSE) {
     div(class = "lb-row",
         div(class = "lb-body",
             headshot(winner$player_id),
-            name_block(winner$player_name, season_meta(winner)),
+            name_block(winner$player_name, season_meta(winner), winner$player_id),
             div(class = "lb-score", pts_fmt(winner$fpts))),
         month_box),
     div(class = "lb-sources",
@@ -224,7 +388,7 @@ small_rows <- function(d, value, meta, detail, class = NULL) {
     tags$li(
       div(class = "lb-row",
           div(class = paste(c("lb-rank record-count", class), collapse = " "), value(r)),
-          div(class = "lb-body", name_block(r$player_name, NULL), headshot(r$player_id))),
+          div(class = "lb-body", name_block(r$player_name, NULL, r$player_id), headshot(r$player_id))),
       div(class = "lb-sources", div(class = "record-when", meta(r)), detail(r)))
   }))
 }
@@ -284,6 +448,12 @@ points_award <- function(award, note, d, meta) {
   award_tile(award, note, d, value = function(r) pts_fmt(r$fpts), meta = meta, detail = top_sources, class = "record-points")
 }
 
+# Small award for the fewest Evil points, with the stats that took the most points away underneath
+low_points_award <- function(award, note, d, meta) {
+  award_tile(award, note, d, value = function(r) pts_fmt(r$fpts), meta = meta,
+             detail = function(r) top_sources(r, good = TRUE), class = "record-points")
+}
+
 # Small award for the most of one counted stat, with Evil points underneath
 stat_award <- function(award, stat, what, totals) {
   award_tile(award, paste("Most", what), top_stat(totals, stat), value = function(r) r[[stat]], meta = season_meta,
@@ -311,7 +481,7 @@ lineup <- function(team) {
       tags$li(class = paste0("spot spot-", r$spot),
         div(class = "spot-photo", headshot(r$player_id)),
         div(class = "spot-plate",
-          name_block(r$player_name, paste0(c(G = "Guard", F = "Forward", C = "Center")[[r$pos]], ", ", r$team)),
+          name_block(r$player_name, paste0(c(G = "Guard", F = "Forward", C = "Center")[[r$pos]], ", ", r$team), r$player_id),
           div(class = "lb-score", pts_fmt(r$fpts))))
     })))
 }
@@ -352,6 +522,39 @@ ui <- page_navbar(
   theme = bs_theme(version = 5, bg = "#060d22", fg = "#f2e8d5", primary = "#e8701f"),
   header = tagList(
     tags$head(
+      tags$script(HTML("
+        // A player name anywhere on the site opens that player on the Players page
+        document.addEventListener('click', function(e) {
+          var a = e.target.closest('.player-link');
+          if (!a) return;
+          e.preventDefault();
+          Shiny.setInputValue('go_player', a.dataset.player, {priority: 'event'});
+        });
+        // Hall of Famers get a small HOF tag after their name wherever it links to their page
+        var hofIds = {};
+        function tagHof() {
+          document.querySelectorAll('.player-link').forEach(function(a) {
+            if (a.closest('.hof-list')) return;
+            var last = a.querySelector('.lb-last');
+            if (!last) return;
+            var has = last.querySelector('.hof-tag');
+            if (hofIds[a.dataset.player]) {
+              if (!has) { var t = document.createElement('span'); t.className = 'hof-tag'; t.title = 'Hall of Famer'; t.textContent = 'HOF'; last.appendChild(t); }
+            } else if (has) { has.remove(); }
+          });
+        }
+        var hofTimer = null;
+        new MutationObserver(function() { clearTimeout(hofTimer); hofTimer = setTimeout(tagHof, 60); })
+          .observe(document.documentElement, {childList: true, subtree: true});
+        $(document).on('shiny:connected', function() {
+          Shiny.addCustomMessageHandler('hof_ids', function(ids) {
+            hofIds = {}; [].concat(ids).forEach(function(i) { hofIds[i] = true; }); tagHof();
+          });
+          Shiny.setInputValue('hof_ready', Math.random());
+          Shiny.addCustomMessageHandler('show_player', function(m) {
+            setTimeout(function() { var c = document.querySelector('.player-card'); if (c) c.scrollIntoView(); }, 150);
+          });
+        });")),
       tags$link(rel = "stylesheet", href = paste0(
         "https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@700;800&family=Great+Vibes",
         "&family=Oswald:wght@400;500;600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap")),
@@ -384,19 +587,33 @@ ui <- page_navbar(
           tags$li("A game-winning buzzer beater only counts if the clock is literally at 0.0 when the shot goes in."))))),
 
   nav_panel("Player of the Month",
-    evil_card("Player of the Month", class = "month-card", note = "Most points in each calendar month",
-      uiOutput("months"))),
+    evil_card("Player of the Month", class = "month-card", script = textOutput("months_year", inline = TRUE), note = "Most points in each calendar month",
+      season_picker("months_season"), uiOutput("months"))),
 
-  nav_panel("Award Race", uiOutput("awards")),
+  nav_panel("Award Race", season_picker("awards_season"), uiOutput("awards")),
 
   nav_panel("All-Evil Teams",
-    evil_card("All-Evil Teams", class = "team-card", note = "The team you DON'T want to see your favorite player on",
+    evil_card("All-Evil Teams", class = "team-card", script = textOutput("team_year", inline = TRUE), note = "The team you DON'T want to see your favorite player on",
+      season_picker("team_season"),
       navset_pill(id = "team",
         nav_panel("First Team", uiOutput("team1")),
         nav_panel("Second Team", uiOutput("team2")),
         nav_panel("Third Team", uiOutput("team3")))),
     p(class = "history-note",
       "Players listed at two positions are put at their primary position.")),
+
+  nav_panel("Players",
+    evil_card("Players", class = "player-card", script = "All-Time",
+              note = "Search any player since 1996\u201197 for their Evil points and awards",
+      div(class = "player-search",
+        selectizeInput("player", NULL, choices = NULL, width = "100%",
+          options = list(placeholder = "Search for a player...", maxOptions = 50,
+                         onInitialize = I('function() { this.setValue(""); }')))),
+      uiOutput("player_page"))),
+
+  nav_panel("Accolades", uiOutput("accolades")),
+
+  nav_panel("Hall of Fame", uiOutput("hall")),
 
   nav_panel("History",
     uiOutput("records"),
@@ -430,38 +647,64 @@ server <- function(input, output, session) {
     if (nrow(over)) reigning_banner(max(over$start), top_n(over[start == max(start)], 1))
   })
 
+  # The script season in the Player of the Month and All-Evil Teams card titles follows the picker
+  output$months_year <- renderText(if (is.null(input$months_season)) SEASON else input$months_season)
+  output$team_year   <- renderText(if (is.null(input$team_season)) SEASON else input$team_season)
+
+  # Everything the three season pages show, for the season picked: this one from the live scores, a finished
+  # one from the history archive (already cut down to the top of each list, which is all the pages use).
+  season_view <- function(season) {
+    lv <- live()
+    if (is.null(season) || season == lv$season) {
+      totals <- total_by_player(lv$games)
+      totals[lv$positions, on = "player_id", pos := i.pos]
+      return(list(season = lv$season, current = TRUE, totals = totals, games = lv$games, quarters = lv$quarters,
+                  low_games = lv$games[order(fpts)][, .SD[1], by = player_id],
+                  fourth = total_by_player(lv$quarters[period == 4]), months = month_totals()))
+    }
+    a <- get_history(lv)$archive[[season]]
+    req(a)
+    list(season = season, current = FALSE, totals = a$totals, games = a$top_games, quarters = a$top_quarters, low_games = a$extremes,
+         fourth = a$fourth, months = a$months)
+  }
+
   output$months <- renderUI({
-    totals <- month_totals()
+    v <- season_view(input$months_season)
+    totals <- v$months
     this_month <- as.Date(format(Sys.Date(), "%Y-%m-01"))
-    tags$ol(class = "lb", lapply(as.list(month_table(live()$season)$start), function(m) {
+    # A finished season shows the months that were played (some seasons ran into summer or started late)
+    starts <- if (v$current) month_table(v$season)$start else sort(unique(totals$start))
+    tags$ol(class = "lb", lapply(as.list(starts), function(m) {
       top <- totals[start == m]
       if (!nrow(top)) return(month_row(m))
       top <- top_n(top, 1)   # more than one row only if players tie
-      lapply(seq_len(nrow(top)), function(i) month_row(m, top[i], leading = m == this_month))
+      lapply(seq_len(nrow(top)), function(i) month_row(m, top[i], leading = v$current && m == this_month))
     }))
   })
 
   # To add an award, add a line to one of the two small-award cards
   output$awards <- renderUI({
-    games <- live()$games
-    totals <- total_by_player(games)
-    quarters <- live()$quarters
+    v <- season_view(input$awards_season)
+    games <- v$games; totals <- v$totals; quarters <- v$quarters
     tagList(
       div(class = "award-grid award-race",
-        evil_card("Most Villainous Player", note = "Most Evil points",
+        evil_card("Most Villainous Player", note = "Most Evil points", script = v$season,
                   award_list(top_n(totals), season_meta)),
-        evil_card("Performance of the Year", note = "Most Evil points in one game",
+        evil_card("Performance of the Year", note = "Most Evil points in one game", script = v$season,
                   award_list(top_n(games), game_meta))),
       div(class = "award-grid award-race",
-        evil_card("Stat Leaders", div(class = "record-grid",
+        evil_card("Stat Leaders", script = v$season, div(class = "record-grid",
           points_award("Anti-Klay Award", "Most Evil points in one quarter", top_n(quarters), quarter_meta),
           points_award("Dark Lord of the Fourth", "Most fourth-quarter Evil points",
-                       top_n(total_by_player(quarters[period == 4])), fourth_meta),
+                       top_n(v$fourth), fourth_meta),
+          low_points_award(low_game_award, "Fewest Evil points in one game", bottom_n(v$low_games), game_meta),
+          low_points_award(low_season_award, "Fewest Evil points in a season, with at least half the games",
+                           bottom_n(qualified(totals)), season_meta),
           stat_award("Swat Magnet", "blka", "times blocked", totals),
           stat_award("Kris Kringle Award", "tov", "turnovers", totals),
           stat_award("Bricklayer Award", "fg3mi", "missed threes", totals),
           stat_award("Hack-a-Shaq Award", "ftmi", "missed free throws", totals))),
-        evil_card("Foul Trouble", div(class = "record-grid",
+        evil_card("Foul Trouble", script = v$season, div(class = "record-grid",
           stat_award("Early Shower", "ej", "ejections", totals),
           stat_award("Bad Noodle Award", "flag", "flagrant fouls", totals),
           stat_award("NBA\u2019s Biggest Donor", "tech", "technical fouls", totals),
@@ -469,20 +712,20 @@ server <- function(input, output, session) {
           stat_award("Teacher\u2019s Pet", "pfd", "fouls drawn", totals)))),
       p(class = "history-note",
         "Overtime and losses don\u2019t count toward quarters. ",
-        "When players tie on a counted stat, the tiebreaker is Evil points."))
+        "When players tie on a counted stat, the tiebreaker is Evil points. ",
+        if (v$season < pfd_tracked_from)
+          paste0("* Fouls drawn weren\u2019t fully tracked before ", season_lbl(pfd_tracked_from),
+                 ", so Evil points and Teacher\u2019s Pet run low this season.")))
   })
 
-  season_positions <- reactive({
-    totals <- total_by_player(live()$games)
-    totals[live()$positions, on = "player_id", pos := i.pos]
-    totals
-  })
-  output$team1 <- renderUI(lineup(all_evil_team(season_positions(), 1)))
-  output$team2 <- renderUI(lineup(all_evil_team(season_positions(), 2)))
-  output$team3 <- renderUI(lineup(all_evil_team(season_positions(), 3)))
+  # Positions are each player's primary position in the NBA's player list, not one per season
+  team_view <- reactive(season_view(input$team_season))
+  output$team1 <- renderUI(lineup(all_evil_team(team_view()$totals, 1)))
+  output$team2 <- renderUI(lineup(all_evil_team(team_view()$totals, 2)))
+  output$team3 <- renderUI(lineup(all_evil_team(team_view()$totals, 3)))
 
   output$records <- renderUI({
-    r <- all_time(live())
+    r <- records_all()
     # Seasons before fouls drawn were tracked get an asterisk
     game <- function(x) paste0(game_meta(x), if (x$season_year < pfd_tracked_from) "*")
     season <- function(x) paste0(season_lbl(x$season_year), ", ", season_meta(x))
@@ -498,11 +741,207 @@ server <- function(input, output, session) {
         evil_card("Single-Game Records", script = "All-Time",
                   div(class = "record-grid",
                       points_record("Evil points in a quarter", r$quarter, quarter),
+                      record_tile("Fewest Evil points in a game", r$low_game, value = function(r) pts_fmt(r$fpts), meta = game,
+                                  detail = function(r) top_sources(r, good = TRUE), class = "record-points"),
                       record_list(r$game_records, game))),
         evil_card("Single-Season Records", script = "All-Time",
                   div(class = "record-grid",
                       points_record("Fourth-quarter Evil points", r$fourth, fourth),
+                      record_tile("Fewest Evil points in a season", r$low_season, value = function(r) pts_fmt(r$fpts), meta = season,
+                                  detail = function(r) top_sources(r, good = TRUE), class = "record-points"),
                       record_list(r$season_records, season)))))
+  })
+
+  records_all <- reactive(all_time(live()))
+
+  # Every award ever won, from the finished seasons
+  winners <- reactive({
+    archive <- get_history(live())$archive
+    if (length(archive)) award_winners(archive) else data.table(player_id = integer(), player_name = character(),
+      season = character(), award = character(), detail = character(), tb = numeric())
+  })
+
+  # ---- Players page: one row per player per season, finished seasons from the archive plus this one ----
+  player_seasons <- reactive({
+    lv <- live(); archive <- get_history(lv)$archive
+    d <- rbindlist(lapply(names(archive), function(s) cbind(season = s, archive[[s]]$totals)), fill = TRUE)
+    if (!lv$season %in% names(archive)) d <- rbind(d, cbind(season = lv$season, total_by_player(lv$games)), fill = TRUE)
+    d[, season_rank := frank(-fpts, ties.method = "min"), by = season]
+    d[]
+  })
+
+  # Search list: every player, biggest villains first. Server-side, so the page doesn't carry thousands of names.
+  player_choices <- reactive({
+    p <- player_seasons()[order(season), .(name = player_name[.N], first = season[1], last = season[.N], f = sum(fpts)),
+                          by = player_id][order(-f)]
+    setNames(p$player_id, sprintf("%s (%s to %s)", p$name, p$first, p$last))
+  })
+  observe({
+    updateSelectizeInput(session, "player", server = TRUE, selected = isolate(input$player), choices = player_choices())
+  })
+
+  # Hall of Famers, for the HOF tags and the Players page. Re-read every minute so edits to the CSV show up.
+  hof_info <- reactive({
+    invalidateLater(60 * 1000)
+    w <- winners()
+    if (!nrow(w)) return(data.table(player_id = integer()))
+    hof_inductees(w, hof_entries())$inducted
+  })
+  observe({
+    req(input$hof_ready)
+    session$sendCustomMessage("hof_ids", as.list(as.integer(hof_info()$player_id)))
+  })
+
+  # A name clicked on another page: open that player
+  observeEvent(input$go_player, {
+    updateSelectizeInput(session, "player", server = TRUE, selected = input$go_player, choices = player_choices())
+    nav_select("section", "Players")
+    session$sendCustomMessage("show_player", TRUE)
+  })
+
+  output$player_page <- renderUI({
+    req(input$player)
+    id <- as.numeric(input$player)
+    d <- player_seasons()[player_id == id][order(season)]
+    req(nrow(d))
+    w <- winners()[player_id == id]
+    w[, label := award_label(award, detail)]
+    by_season <- if (!nrow(w)) w[0] else w[, .(awards = paste(sprintf("%s%s", names(table(label)), ifelse(table(label) > 1, paste0(" \u00d7", table(label)), "")),
+                                      collapse = ", ")), by = season]
+    d[, awards := NA_character_]
+    if (nrow(by_season)) d[by_season, on = "season", awards := i.awards]
+    in_progress <- d$season == live()$season & !d$season %in% names(get_history(live())$archive)
+    best <- d[which.max(fpts)]
+    # Evil-est and least Evil single games: finished seasons from the archive, this one from the live games
+    lv <- live(); archive <- get_history(lv)$archive
+    ex <- rbindlist(lapply(archive, function(a) a$extremes[player_id == id]), fill = TRUE)
+    if (!lv$season %in% names(archive)) ex <- rbind(ex, lv$games[player_id == id], fill = TRUE)
+    hi <- ex[which.max(fpts)]; lo <- ex[which.min(fpts)]
+    # Records: anything this player holds on the History page is shown in gold
+    rec <- records_all()
+    career_rec <- nrow(rec$career[rank == 1 & player_id == id]) > 0
+    best_rec  <- function(season) nrow(rec$seasons[rank == 1 & player_id == id & season_year == season]) > 0
+    hi_rec <- nrow(rec$games[rank == 1 & player_id == id & game_id == hi$game_id]) > 0
+    lo_rec <- nrow(rec$low_game[rank == 1 & player_id == id & game_id == lo$game_id]) > 0
+    low_season_rec <- function(season) nrow(rec$low_season[rank == 1 & player_id == id & season_year == season]) > 0
+    stat_rec <- function(s, season) s %in% names(season_record_stats) &&
+      nrow(rec$season_records[[s]][player_id == id & season_year == season]) > 0
+    tile <- function(label, value, sub = NULL, gold = FALSE)
+      div(class = paste("stat-tile", if (gold) "gold"), div(class = "stat-value", value),
+          div(class = "stat-label", label), if (!is.null(sub)) div(class = "stat-sub", sub))
+    # The biggest sources of a season's points, each in gold if it is the record for that stat
+    sources <- function(row) {
+      items <- source_items(row)
+      # built as one string so no stray spaces appear before the commas
+      HTML(paste(vapply(seq_along(items), function(k) {
+        text <- htmltools::htmlEscape(gsub(" ", "\u00a0", items[[k]]))
+        if (stat_rec(names(items)[k], row$season)) paste0('<span class="gold-text">', text, "</span>") else text
+      }, ""), collapse = ", "))
+    }
+
+    won <- if (!nrow(w)) w[0] else w[, .(n = .N, seasons = list(unique(season)),
+                 teams = if (award[1] == "All-Evil Selections") paste(sprintf("%d\u00a0%s", c(sum(detail == "First"), sum(detail == "Second"), sum(detail == "Third")),
+                                                                      c("First", "Second", "Third")), collapse = ", ") else ""), by = award]
+    won <- won[order(match(award, award_order))]
+
+    tagList(
+      div(class = "player-head", headshot(id), name_block(d$player_name[nrow(d)],
+          paste0(season_lbl(d$season[1]), " to ", season_lbl(d$season[nrow(d)]), ", ", paste(unique(unlist(strsplit(d$team, "/"))), collapse = "/")))),
+      { h <- hof_info()[player_id == id]
+        if (nrow(h)) div(class = "hof-line", span(class = "hof-tag", "HOF"),
+                         sprintf("Hall of Fame, class of %s \u00b7 %s", season_lbl(h$year[1]), h$method[1])) },
+      div(class = "stat-tiles",
+          tile("Seasons", nrow(d)), tile("Games", format(sum(d$gp), big.mark = ",")),
+          tile("Career Evil points", pts_fmt(sum(d$fpts)), gold = career_rec),
+          tile("Best season", pts_fmt(best$fpts), season_lbl(best$season), gold = best_rec(best$season)),
+          tile("Career high game", pts_fmt(hi$fpts), game_meta(hi), gold = hi_rec),
+          tile("Career low game", pts_fmt(lo$fpts), game_meta(lo), gold = lo_rec)),
+      h3(class = "player-sub", "Seasons"),
+      div(class = "table-wrap", tags$table(class = "player-table",
+        tags$thead(tags$tr(lapply(c("Season", "Team", "GP", "Evil pts", "Rank", "Biggest sources", "Awards"), tags$th))),
+        tags$tbody(lapply(rev(seq_len(nrow(d))), function(i) {
+          r <- d[i]
+          tags$tr(
+            tags$td(class = "pt-season", season_lbl(r$season), if (in_progress[i]) span(class = "tag-live", "so far")),
+            tags$td(r$team), tags$td(r$gp), tags$td(class = paste("pt-pts", if (best_rec(r$season) || low_season_rec(r$season)) "gold-text"), pts_fmt(r$fpts)),
+            tags$td(class = "pt-rank", paste0("#", r$season_rank)),
+            tags$td(class = "pt-src", sources(r)), tags$td(class = "pt-awards", if (!is.na(r$awards)) r$awards))
+        })))),
+      h3(class = "player-sub", "Awards"),
+      if (nrow(won)) tags$ul(class = "won-list", lapply(seq_len(nrow(won)), function(i) {
+        r <- won[i]
+        tags$li(span(class = "won-n", r$n), div(span(class = "won-name", r$award),
+                  span(class = "won-when", paste(c(seasons_won(r$seasons[[1]]), if (nzchar(r$teams)) r$teams), collapse = ". "))))
+      })) else p(class = "lb-empty", "No awards yet."),
+      p(class = "history-note", "Awards are counted for finished seasons only. ",
+        "Seasons before ", season_lbl(pfd_tracked_from), " are marked * because fouls drawn weren\u2019t fully tracked."))
+  })
+
+  # Who has won each award the most times, over finished seasons
+  output$accolades <- renderUI({
+    archive <- get_history(live())$archive
+    if (!length(archive)) return(p(class = "lb-empty", "Nobody yet."))
+    w <- winners()
+    tile <- function(award, note) {
+      award_tile(award, note, award_leaders(w, award), value = function(r) r$n,
+                 meta = function(r) seasons_won(r$seasons[[1]]), detail = function(r) r$detail)
+    }
+    tagList(div(class = "award-grid",
+      evil_card("Most Awards Won", script = "All-Time",
+                note = "Finished seasons only. Ties in a season each get credit.",
+                div(class = "record-grid",
+                    tile("Player of the Month", "Most months won"),
+                    tile("All-Evil Selections", "Most times selected to an All-Evil Team"),
+                    tile("Most Villainous Player", "Most seasons with the most Evil points"),
+                    tile("Performance of the Year", "Most seasons with the highest scoring game"),
+                    tile("Anti-Klay Award", "Most seasons with the highest scoring quarter"),
+                    tile("Dark Lord of the Fourth", "Most seasons with the most fourth-quarter Evil points"),
+                    tile(low_season_award, "Most seasons with the fewest Evil points"),
+                    tile(low_game_award, "Most seasons with the fewest Evil points in a game"),
+                    lapply(names(stat_awards), function(n) tile(n, "Most seasons leading the league"))))),
+      p(class = "history-note",
+        "Ties in wins go to the player with more in total across the seasons won. ",
+        "* Fouls drawn weren't fully tracked before ", season_lbl(pfd_tracked_from), ", so those seasons run low."))
+  })
+
+  # Hall of Fame: retirements and fan votes come from data/hall_of_fame.csv, everything else from the archive
+  output$hall <- renderUI({
+    archive <- get_history(live())$archive
+    if (!length(archive)) return(p(class = "lb-empty", "Nobody yet."))
+    e <- hof_entries(); h <- hof_inductees(winners(), e); d <- h$d; inducted <- h$inducted
+    d <- merge(d, e[, .(player_id, finalist)], by = "player_id", all.x = TRUE)
+    finals <- d[is_retired & !player_id %in% inducted$player_id & (pts >= hof_finalist_pts | (!is.na(finalist) & nzchar(finalist)))][order(-pts, -first)]
+    track <- d[!is_retired & (qualifies | pts >= hof_close)][order(-qualifies, -mvps, -pts)]
+    locked <- track[qualifies == TRUE]; close <- track[qualifies == FALSE]
+    rows <- function(x, score, method = FALSE) if (nrow(x)) tags$ul(class = "lb hof-list", lapply(seq_len(nrow(x)), function(i)
+      hof_row(x[i], score(x[i]), if (method) x$method[i]))) else
+      p(class = "lb-empty", "Nobody yet.")
+    tagList(
+      evil_card("Hall of Fame", script = "All-Time", note = "These players' villainous legacies will live on forever!",
+        div(class = "hof-blurb",
+          p("A player can only be inducted into the Hall of Fame after retiring. There are three ways in for players, and one for everyone else:"),
+          tags$ul(
+            tags$li(tags$b("Most Villainous Player."), " Win MVP once and you are automatically in."),
+            tags$li(tags$b(paste0(hof_points, " All-Evil points.")), " First Team worth 3 points, Second Team 2 and Third Team 1. Get to 15 and you've got an auto-bid"),
+            tags$li(tags$b("Fan vote."), " Each year the fans vote in one retired player."),
+            tags$li(tags$b("League champion."), " Win the Andsometimes.y Evil Fantasy Basketball League to join these all-time villains!")))),
+      if (nrow(champs <- hof_champions())) evil_card("League Champions", script = "Hall of Fame", note = "Winners of the andsometimes.y Evil Fantasy Basketball league",
+        tags$ul(class = "lb hof-list", lapply(seq_len(nrow(champs)), function(i) tags$li(div(class = "lb-row",
+          div(class = "lb-body", name_block(champs$name[i], "League Champion"), div(class = "lb-score", champs$season[i]))),
+          if (!is.na(champs$note[i]) && nzchar(champs$note[i])) div(class = "lb-sources", champs$note[i]))))),
+      evil_card("Inducted", script = "Hall of Fame", note = "Season retired, or the year voted in by the fans",
+        rows(inducted, function(r) if (r$fan && !r$qualifies) r$fan_vote else season_lbl(r$retired), method = TRUE)),
+      if (hof_show_finalists()) evil_card("Fan Vote Finalists", script = "Retired",
+        note = sprintf("%d of %d finalists. Retired players with %d or more All-Evil points are automatic; the rest are picked by hand.", nrow(finals), hof_finalist_n, hof_finalist_pts),
+        rows(finals, function(r) paste0(r$pts, " pts"))),
+      evil_card("On Track", script = "Still Playing",
+        note = "Will be inducted the day they retire",
+        rows(locked, function(r) "Qualified")),
+      evil_card("Getting Close", script = "Still Playing",
+        note = paste0(hof_close, " or more All-Evil points, but not there yet"),
+        rows(close, function(r) paste0(r$pts, " pts"))),
+      p(class = "history-note", "Counts finished seasons only. * Fouls drawn weren't fully tracked before ", season_lbl(pfd_tracked_from),
+        ", so those seasons run low. Retirements and fan votes are added by hand."))
   })
 }
 
