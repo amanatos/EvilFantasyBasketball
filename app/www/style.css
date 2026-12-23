@@ -88,8 +88,8 @@ h1, h2, h3, p { margin: 0; }
   display: block;
   width: min(230px, 50%);
   margin: 22px auto 0;
-  /* the glow keeps the black outline and glasses visible against the navy */
-  filter: drop-shadow(0 0 2px rgba(255,190,130,0.8)) drop-shadow(0 0 26px rgba(232,112,31,0.5));
+  /* soft orange glow lifts the ball off the navy */
+  filter: drop-shadow(0 0 26px rgba(232,112,31,0.5));
 }
 .hero-tagline { font-family: var(--font-serif); font-weight: 700; font-size: 1.15rem; margin-top: 24px; }
 .hero-updated { margin-top: 10px; min-height: 1.5em; font-size: 0.95rem; letter-spacing: 0.04em; color: var(--efb-cream-dim); }
@@ -355,8 +355,8 @@ h1, h2, h3, p { margin: 0; }
 }
 .season-picker select:focus { outline: 2px solid var(--efb-orange-text); outline-offset: 2px; box-shadow: none; }
 
-/* Seven tabs: tighten the navbar on mid-size screens so it stays on one line */
-@media (min-width: 768px) and (max-width: 1199px) {
+/* Ten tabs: tighten the navbar on mid-size screens so it stays on one line */
+@media (min-width: 768px) and (max-width: 1399px) {
   .nav-brand { font-size: 1.2rem; }
   .navbar .nav { gap: 4px; }
   .navbar .nav-link { letter-spacing: 0.03em; font-size: 13px; padding-left: 4px; padding-right: 4px; }
@@ -456,3 +456,49 @@ ul.lb { list-style: none; padding: 0; margin: 0; }
 .lb-first .hof-tag { display: none; }
 .hof-tag::before { content: "\2605\00a0"; }
 
+
+/* ---- Teams page ---- */
+.team-pickers { flex-wrap: wrap; gap: 14px 26px; }
+.team-pickers .picker { display: flex; align-items: center; gap: 12px; }
+.team-pickers #team_pick { min-width: 240px; }
+.team-head { margin-top: 6px; padding-bottom: 10px; align-items: center; }
+.team-head .team-logo { flex: 0 0 84px; height: 84px; display: flex; align-items: center; justify-content: center; }
+.team-head .team-logo img { max-width: 100%; max-height: 100%; filter: drop-shadow(0 2px 6px rgba(4,9,24,0.6)); }
+.team-head .lb-last { font-size: 26px; }
+.roster-card .stat-tiles { margin-bottom: 22px; }
+/* Just above where the tabs fold into the menu button, tighten a little more */
+@media (min-width: 768px) and (max-width: 1099px) {
+  .nav-brand { font-size: 1.05rem; }
+  .navbar .nav { gap: 0; }
+  .navbar .nav-link { letter-spacing: 0.01em; font-size: 12px; padding-left: 3px; padding-right: 3px; }
+}
+
+/* Franchise logo after the name of each team's all-time Evil points leader (sits on a cream disc so dark logos show) */
+.team-tag {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.05em; height: 1.05em; margin-left: 5px; padding: 0.1em; vertical-align: -0.14em;
+  border-radius: 50%; background: var(--efb-cream); box-shadow: 0 0 0 1px rgba(4,9,24,0.35);
+}
+.team-tag img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* No logo: the team's abbreviation, in the same style as the HOF tag */
+.team-tag.team-tag-text {
+  width: auto; height: auto; padding: 1px 6px; vertical-align: 0.18em; border-radius: 3px; box-shadow: none;
+  background: var(--efb-cream); color: #0a1430; font-size: 0.5em; font-weight: 600; letter-spacing: 0.08em; line-height: 1.3;
+}
+.leader-line .team-tag { font-size: 20px; margin: 0 6px 0 0; vertical-align: -4px; }
+.leader-line .team-tag.team-tag-text { font-size: 12px; vertical-align: 1px; }
+
+/* All-time league records on the Teams page: gold rank box, gold score and a glow */
+li.is-record .lb-row { box-shadow: 0 0 0 2px var(--efb-gold), 0 0 16px rgba(255,210,74,0.35); }
+li.is-record .lb-rank { background: linear-gradient(180deg, #ffe27a, #e0a91a); color: #3a2a00; }
+li.is-record .lb-score { color: var(--efb-gold); text-shadow: 0 0 10px rgba(255,210,74,0.35); }
+li.is-record .lb-rank.record-count, li.is-record .record-count { color: #3a2a00; }
+li.is-record > .lb-sources::before { content: "\2605\00a0 All-time record"; display: block; font-weight: 600; color: var(--efb-gold); }
+.roster-card .history-note { margin-top: 10px; }
+/* On the History page everything is a record, so the gold rows skip the "All-time record" line */
+#records li.is-record > .lb-sources::before { content: none; }
+/* All-Evil Teams: a player whose season is the all-time record */
+.spot.is-record .spot-photo { border-color: var(--efb-gold); box-shadow: 0 0 14px rgba(255,210,74,0.5); }
+.spot.is-record .spot-plate { border-top-color: var(--efb-gold); }
+.spot.is-record .spot-plate .lb-score { color: var(--efb-gold); }
+.spot.is-record .spot-plate .lb-score::before { content: "\2605\00a0"; font-size: 0.8em; }

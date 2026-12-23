@@ -1,9 +1,9 @@
 # Fetch new games for the current season and re-score it for the app (app/data/live.rds).
 # The app runs this in the background while it is open; it can also be run by hand or on a schedule.
-# Usage: Rscript refresh_live.R            fetch, then score
-#        Rscript refresh_live.R --no-fetch only re-score what is already downloaded
+# Usage: Rscript refresh_live2.R            fetch, then score
+#        Rscript refresh_live2.R --no-fetch only re-score what is already downloaded
 
-source("app/R/scoring.R")
+source("app/R/scoring2.R")
 
 # A finished game ends with a closed 4th period or overtime and a winner.
 is_finished <- function(p) {
@@ -25,7 +25,7 @@ fetch_games <- function(season) {
   source("fetch_quarters.R")
 }
 
-# Add one finished season to the summary build_history.R makes, without re-scoring all the others
+# Add one finished season to the summary build_history2.R makes, without re-scoring all the others
 add_season <- function(history, season, games, quarters, positions) {
   stopifnot(!season %in% history$seasons)
   top <- function(old, new) rbind(old, new, fill = TRUE)[order(-fpts)][1:100]
@@ -41,14 +41,14 @@ add_season <- function(history, season, games, quarters, positions) {
        fourth_tot = top(history$fourth_tot, total_by_player(quarters[period == 4], "season_year")),
        game_records = records(history$game_records, games, game_record_stats),
        season_records = records(history$season_records, season_tot, season_record_stats),
-       career = career, seasons = c(history$seasons, season),
+       career = career, teams = team_summary(games, quarters, old = history$teams), seasons = c(history$seasons, season),
        archive = c(history$archive, setNames(list(season_archive(games, quarters, positions)), season)), built = Sys.time())
 }
 
-# When a new season starts, put the one that just ended into app/data/history.rds. Its games are fetched
+# When a new season starts, put the one that just ended into app/data/history2.rds. Its games are fetched
 # one last time first, in case this wasn't run on the final days or the league corrected a stat.
 finish_season <- function(season) {
-  history <- readRDS("app/data/history.rds")
+  history <- readRDS("app/data/history2.rds")
   if (season %in% history$seasons) return(invisible())
   message("Adding ", season, " to the history")
   fetch_games(season)
@@ -58,8 +58,8 @@ finish_season <- function(season) {
   missing <- setdiff(games$game_id, sub("\\.rds$", "", list.files(file.path("data/hoopr_cache", season))))
   if (length(missing)) stop("no play-by-play for ", length(missing), " games of ", season, "; will try again next time")
   saveRDS(add_season(history, season, games, score_quarters(season, games, pbp),
-                      fread("data/positions.csv", encoding = "UTF-8")[position != "", .(player_id, pos = substr(position, 1, 1))]), "app/data/history.rds.tmp")
-  file.rename("app/data/history.rds.tmp", "app/data/history.rds")
+                      fread("data/positions.csv", encoding = "UTF-8")[position != "", .(player_id, pos = substr(position, 1, 1))]), "app/data/history2.rds.tmp")
+  file.rename("app/data/history2.rds.tmp", "app/data/history2.rds")
 }
 
 refresh_live <- function(season = current_season(), fetch = TRUE) {

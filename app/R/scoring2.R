@@ -1,6 +1,6 @@
 # Evil scoring rules and season scoring, lifted from EvilFBB_Exploration.Rmd.
 # The "How to Score" page is generated from scoring_rules, so a change here updates the page too.
-# After changing a point value, re-run build_history.R and refresh_live.R.
+# After changing a point value, re-run build_history2.R and refresh_live2.R.
 
 library(data.table)
 
@@ -132,7 +132,7 @@ total_by_player <- function(games, by = NULL) {
         by = c(by, "player_id"), .SDcols = names(scoring)]
 }
 
-# Stats with their own records on the History page. Re-run build_history.R after adding one.
+# Stats with their own records on the History page. Re-run build_history2.R after adding one.
 game_record_stats <- c(blka = "Times blocked", tov = "Turnovers", pf = "Fouls", pfd = "Fouls drawn",
                        fg3mi = "Missed threes", ftmi = "Missed free throws")
 season_record_stats <- c(game_record_stats, flag = "Flagrant fouls", tech = "Technical fouls",
@@ -166,7 +166,7 @@ top_sources <- function(row, n = 3, good = FALSE) {
 
 # What the Player of the Month, Award Race and All-Evil Team pages need to show a finished season:
 # every player's totals (with position), the top of each month, and the top few games, quarters and
-# fourth-quarter totals. `positions` is player_id and pos. Built for each season by build_history.R.
+# fourth-quarter totals. `positions` is player_id and pos. Built for each season by build_history2.R.
 season_archive <- function(games, quarters, positions, keep = 10) {
   totals <- total_by_player(games)
   totals[positions, on = "player_id", pos := i.pos]
@@ -179,4 +179,96 @@ season_archive <- function(games, quarters, positions, keep = 10) {
        extremes = unique(rbind(games[order(-fpts)][, .SD[1], by = player_id], games[order(fpts)][, .SD[1], by = player_id])),
        top_quarters = top(quarters),
        fourth = top(total_by_player(quarters[period == 4])))
+}
+
+# ---- Teams ----------------------------------------------------------------------------------------
+# Every abbreviation used since 1996-97 and the franchise it belongs to, following the NBA's own franchise
+# histories (the Sonics are the Thunder's, the 1996-2002 Hornets are Charlotte's). franchise is today's abbreviation.
+franchises <- fread("
+abbr, franchise, team_id,    name
+ATL,  ATL,       1610612737, Atlanta Hawks
+BOS,  BOS,       1610612738, Boston Celtics
+BKN,  BKN,       1610612751, Brooklyn Nets
+NJN,  BKN,       1610612751, New Jersey Nets
+CHA,  CHA,       1610612766, Charlotte Hornets
+CHH,  CHA,       1610612766, Charlotte Hornets
+CHI,  CHI,       1610612741, Chicago Bulls
+CLE,  CLE,       1610612739, Cleveland Cavaliers
+DAL,  DAL,       1610612742, Dallas Mavericks
+DEN,  DEN,       1610612743, Denver Nuggets
+DET,  DET,       1610612765, Detroit Pistons
+GSW,  GSW,       1610612744, Golden State Warriors
+HOU,  HOU,       1610612745, Houston Rockets
+IND,  IND,       1610612754, Indiana Pacers
+LAC,  LAC,       1610612746, LA Clippers
+LAL,  LAL,       1610612747, Los Angeles Lakers
+MEM,  MEM,       1610612763, Memphis Grizzlies
+VAN,  MEM,       1610612763, Vancouver Grizzlies
+MIA,  MIA,       1610612748, Miami Heat
+MIL,  MIL,       1610612749, Milwaukee Bucks
+MIN,  MIN,       1610612750, Minnesota Timberwolves
+NOP,  NOP,       1610612740, New Orleans Pelicans
+NOH,  NOP,       1610612740, New Orleans Hornets
+NOK,  NOP,       1610612740, New Orleans/Oklahoma City Hornets
+NYK,  NYK,       1610612752, New York Knicks
+OKC,  OKC,       1610612760, Oklahoma City Thunder
+SEA,  OKC,       1610612760, Seattle SuperSonics
+ORL,  ORL,       1610612753, Orlando Magic
+PHI,  PHI,       1610612755, Philadelphia 76ers
+PHX,  PHX,       1610612756, Phoenix Suns
+POR,  POR,       1610612757, Portland Trail Blazers
+SAC,  SAC,       1610612758, Sacramento Kings
+SAS,  SAS,       1610612759, San Antonio Spurs
+TOR,  TOR,       1610612761, Toronto Raptors
+UTA,  UTA,       1610612762, Utah Jazz
+WAS,  WAS,       1610612764, Washington Wizards
+", strip.white = TRUE)
+
+# Names a team went by under the same abbreviation (first and last season, inclusive)
+team_eras <- fread("
+abbr, from,    to,      name
+WAS,  1996-97, 1996-97, Washington Bullets
+CHA,  2004-05, 2013-14, Charlotte Bobcats
+LAC,  1996-97, 2014-15, Los Angeles Clippers
+", strip.white = TRUE)
+
+# What a team was called in a season, e.g. team_name("SEA", "2005-06") is "Seattle SuperSonics"
+team_name <- function(abbr, season) {
+  a <- abbr; s <- season
+  era <- team_eras[abbr == a & from <= s & to >= s]
+  if (nrow(era)) era$name[1] else franchises[abbr == a]$name[1]
+}
+
+# Adds the franchise to games, quarters or totals that have team_abbreviation (or team). Changes d in place.
+with_franchise <- function(d) {
+  col <- if ("team_abbreviation" %in% names(d)) "team_abbreviation" else "team"
+  d[franchises, on = setNames("abbr", col), franchise := i.franchise][]
+}
+
+team_keep <- 10   # games and quarters kept per franchise; a franchise's top 5 and records only need a few
+
+# The most and fewest Evil games for each franchise, and every game at the franchise record for a counted stat
+team_top_games <- function(games) {
+  per <- function(o) games[order(o), head(.SD, team_keep), by = franchise]
+  stat_max <- rbindlist(lapply(names(game_record_stats), function(s)
+    games[, head(.SD[get(s) == max(get(s)) & get(s) > 0][order(-fpts)], team_keep), by = franchise]))   # ties go to more Evil points
+  unique(rbind(per(-games$fpts), per(games$fpts), stat_max, use.names = TRUE), by = c("game_id", "player_id"))
+}
+
+# What the Teams page needs: every player's totals with each franchise each season (a traded player has a row
+# for each team), and the top games, quarters and fourth-quarter totals for each franchise.
+# team_merge() joins two of these (e.g. the finished seasons and this one); the result is the same as building
+# it from all the games at once.
+team_summary <- function(games, quarters, old = NULL) {
+  games <- with_franchise(copy(games)); quarters <- with_franchise(copy(quarters))
+  seasons <- total_by_player(games, c("season_year", "franchise"))[, `:=`(first_season = season_year, last_season = season_year)]
+  team_merge(old, list(seasons = seasons, games = games, quarters = quarters,
+                       fourth = total_by_player(quarters[period == 4], c("season_year", "franchise"))))
+}
+team_merge <- function(a, b) {
+  top <- function(d) d[order(-fpts), head(.SD, team_keep), by = franchise]
+  list(seasons = rbind(a$seasons, b$seasons, fill = TRUE),
+       games = team_top_games(rbind(a$games, b$games, fill = TRUE)),
+       quarters = top(rbind(a$quarters, b$quarters, fill = TRUE)),
+       fourth = top(rbind(a$fourth, b$fourth, fill = TRUE)))
 }

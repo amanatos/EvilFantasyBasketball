@@ -5,9 +5,12 @@ date: "2026-12-09"
 output: html_document
 ---
 
+When a new season starts, you still need to run fetch_quarters.R and build_history.R once and push app/data/history.rds, so the finished season stays in the records.
+
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
 library(data.table)
+library(tidyverse)
 ```
 
 ## The data
@@ -70,6 +73,13 @@ box_all <- rbindlist(lapply(c(list(box_all), lapply(extra, fread, select = names
                             function(d) d[, game_date := as.Date(game_date)]), use.names = TRUE)
 # game_id was read as a number, which dropped the leading "00"
 box_all[, game_id := sprintf("%010d", game_id)]
+
+
+###
+pbp2 <- read_csv("pbp2.csv") 
+
+fouls_pbp <- pbp2 %>% 
+  filter(str_detect(type_text, "Foul") == T)
 ```
 
 ## Play-by-play: one-time cleanup
@@ -80,7 +90,7 @@ the description field, and writes one clean file per season to `data/pbp/`. It i
 files exist (takes ~10 minutes the first time), so later work on any season reads in seconds.
 
 ```{r pbp-clean}
-split_pbp <- function(src = "play_by_play.csv", out_dir = "data/pbp", chunk = 1e6) {
+split_pbp <- function(src = "pbp2.csv", out_dir = "data/pbp", chunk = 1e6) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   con <- file(src, "r", encoding = "UTF-8"); on.exit(close(con))
   header <- readLines(con, n = 1)
@@ -101,6 +111,9 @@ split_pbp <- function(src = "play_by_play.csv", out_dir = "data/pbp", chunk = 1e
   }
 }
 if (!file.exists("data/pbp/pbp_1996-97.csv")) split_pbp()
+
+#$changed pbp function
+
 ```
 
 ## Scoring a season
@@ -200,7 +213,10 @@ fouls drawn are missed, so asterisked scores run low. Every other category is co
 
 ```{r all-seasons}
 seasons <- sort(unique(box_all$season_year))
-games <- rbindlist(lapply(seasons, score_season))
+seasons2 <- c("2020-21", "2021-22", "2022-23","2023-24", "2024-25", "2025-26")
+seasons3 <- c("2026-27")
+games <- rbindlist(lapply(seasons3, score_season)) %>% 
+  filter(month(game_date) == 11)
 games[, season := season_lbl(season_year)]
 season_tot <- summarise_seasons(games)
 season_tot[, season := season_lbl(season_year)]
@@ -222,11 +238,15 @@ games[pfd_est == FALSE, .(pfd = sum(pfd), ft_trips = sum(pfd_ft),
 ### Highest scoring game and season, by year
 
 ```{r best-by-year}
-best_game <- games[order(-fpts), .SD[1], by = season][
+best_game <- games[order(-fpts), by = season][
   , .(season, game_player = player_name, game_date, matchup, game_fpts = fpts)]
-best_season <- season_tot[order(-fpts), .SD[1], by = season][
+
+
+best_season <- season_tot[order(-fpts), by = season][
   , .(season, season_player = player_name, team, gp, season_fpts = fpts)]
-knitr::kable(merge(best_game, best_season, by = "season")[order(-season)], digits = 1)
+#knitr::kable(merge(best_game, best_season, by = "season")[order(-season)], digits = 1)
+
+
 ```
 
 \* Fouls drawn = free-throw trips only.
